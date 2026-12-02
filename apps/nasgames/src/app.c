@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #include "http_server.h"
@@ -18,6 +19,8 @@ static uint64_t job_speed_last_ms;
 static uint64_t job_speed_ema;
 static uint64_t job_sequence;
 static NgSource *get_source_locked(const char *id);
+
+enum { SYSTEM_INSTALL_CONFIRMATION_MS = 30000 };
 
 NgApp *
 ng_app(void)
@@ -389,108 +392,188 @@ ng_app_copy_game_source(const char *id, NgGame *game, NgSource **source)
     return rc;
 }
 
-int
-ng_app_mark_game_installed(const char *game_id, const char *title_id)
+static int
+set_confirmed(int *flag, uint64_t *expires_at, uint64_t deadline)
 {
-    int changed = 0;
-    int mark_base = 0;
-
-    pthread_mutex_lock(&g_app.catalog_lock);
-    for (size_t i = 0; i < g_app.catalog.count; i++) {
-        if (game_id && !strcmp(g_app.catalog.items[i].id, game_id)) {
-            if (!g_app.catalog.items[i].installed ||
-                !g_app.catalog.items[i].install_known ||
-                g_app.catalog.items[i].install_partial) {
-                changed = 1;
-            }
-            g_app.catalog.items[i].installed = 1;
-            g_app.catalog.items[i].install_known = 1;
-            g_app.catalog.items[i].install_partial = 0;
-            mark_base = g_app.catalog.items[i].pkg_kind == NG_PKG_BASE;
-            break;
-        }
-    }
-    if (mark_base && title_id && title_id[0]) {
-        for (size_t i = 0; i < g_app.catalog.count; i++) {
-            NgGame *game = &g_app.catalog.items[i];
-            if (!strcmp(game->title_id, title_id) && !game->base_installed) {
-                game->base_installed = 1;
-                changed = 1;
-            }
-        }
-    }
-    if (changed) g_app.catalog_revision++;
-    pthread_mutex_unlock(&g_app.catalog_lock);
-    return 0;
+    int changed = !*flag;
+    *flag = 1;
+    *expires_at = deadline;
+    return changed;
 }
 
 static int
-mark_game_copy_flag(const char *game_id, const char *title_id, int homebrew)
+confirm_package(NgGame *game, uint64_t deadline)
+{
+    int changed = set_confirmed(&game->installed, &game->package_confirmed_until, deadline) ||
+        !game->install_known || game->install_partial;
+    game->install_known = 1;
+    game->install_partial = 0;
+    return changed;
+}
+
+static int
+same_package(const NgGame *game, const NgGame *installed)
+{
+    return !strcmp(game->id, installed->id) &&
+        !strcmp(game->title_id, installed->title_id) &&
+        game->type == installed->type && game->pkg_kind == installed->pkg_kind &&
+        !strcmp(game->content_id, installed->content_id) &&
+        !strcmp(game->version, installed->version);
+}
+
+void
+ng_app_mark_game_installed(const NgGame *installed)
 {
     int changed = 0;
+    int base = installed->pkg_kind == NG_PKG_BASE && ng_valid_title_id(installed->title_id);
 
     pthread_mutex_lock(&g_app.catalog_lock);
+    uint64_t deadline = ng_now_monotonic_ms() + SYSTEM_INSTALL_CONFIRMATION_MS;
     for (size_t i = 0; i < g_app.catalog.count; i++) {
-        NgGame *item = &g_app.catalog.items[i];
-        int matched = (game_id && !strcmp(item->id, game_id)) ||
-            (!game_id && title_id && title_id[0] && !strcmp(item->title_id, title_id));
-        if (matched) {
-            int *flag = homebrew ? &item->homebrew_copy : &item->library_copy;
-            if (!*flag) changed = 1;
-            *flag = 1;
-            break;
+        NgGame *game = &g_app.catalog.items[i];
+        int same_title_base = base && !strcmp(game->title_id, installed->title_id);
+        if (same_title_base) {
+            changed |= set_confirmed(&game->base_installed, &game->base_confirmed_until, deadline);
+        }
+        if ((same_title_base && game->pkg_kind == NG_PKG_BASE) ||
+            same_package(game, installed)) {
+            changed |= confirm_package(game, deadline);
         }
     }
     if (changed) g_app.catalog_revision++;
     pthread_mutex_unlock(&g_app.catalog_lock);
-    return 0;
+}
+
+void
+ng_app_mark_game_copied(const char *title_id, NgInstallTarget target)
+{
+    int changed = 0;
+    if (!ng_valid_title_id(title_id)) return;
+
+    pthread_mutex_lock(&g_app.catalog_lock);
+    uint64_t deadline = ng_now_monotonic_ms();
+    for (size_t i = 0; i < g_app.catalog.count; i++) {
+        NgGame *game = &g_app.catalog.items[i];
+        if (strcmp(game->title_id, title_id)) continue;
+        if (target == NG_INSTALL_HOMEBREW) {
+            changed |= set_confirmed(&game->homebrew_copy, &game->homebrew_confirmed_until, deadline);
+        } else {
+            changed |= set_confirmed(&game->library_copy, &game->library_confirmed_until, deadline);
+        }
+    }
+    if (changed) g_app.catalog_revision++;
+    pthread_mutex_unlock(&g_app.catalog_lock);
+}
+
+static void
+preserve_install_confirmations(NgGame *items, size_t count, uint64_t probed_at)
+{
+    for (size_t i = 0; i < g_app.catalog.count; i++) {
+        const NgGame *known = &g_app.catalog.items[i];
+        int base = known->base_confirmed_until && known->base_confirmed_until >= probed_at;
+        int package = known->package_confirmed_until && known->package_confirmed_until >= probed_at;
+        int library = known->library_confirmed_until && known->library_confirmed_until >= probed_at;
+        int homebrew = known->homebrew_confirmed_until && known->homebrew_confirmed_until >= probed_at;
+        if (!base && !package && !library && !homebrew) continue;
+
+        for (size_t j = 0; j < count; j++) {
+            NgGame *game = &items[j];
+            if (strcmp(game->title_id, known->title_id)) continue;
+            if (base && !game->base_installed) {
+                set_confirmed(&game->base_installed, &game->base_confirmed_until,
+                              known->base_confirmed_until);
+            }
+            if (!game->installed || !game->install_known || game->install_partial) {
+                if (base && game->pkg_kind == NG_PKG_BASE) {
+                    confirm_package(game, known->base_confirmed_until);
+                } else if (package && same_package(game, known)) {
+                    confirm_package(game, known->package_confirmed_until);
+                }
+            }
+            if (library && !game->library_copy) {
+                set_confirmed(&game->library_copy, &game->library_confirmed_until,
+                              known->library_confirmed_until);
+            }
+            if (homebrew && !game->homebrew_copy) {
+                set_confirmed(&game->homebrew_copy, &game->homebrew_confirmed_until,
+                              known->homebrew_confirmed_until);
+            }
+        }
+    }
+}
+
+static int
+compare_games(const void *left, const void *right)
+{
+    const NgGame *first = left;
+    const NgGame *second = right;
+    int order = strcasecmp(first->title_name, second->title_name);
+    if (order) return order;
+    order = strcasecmp(first->source_name, second->source_name);
+    return order ? order : strcmp(first->id, second->id);
 }
 
 int
-ng_app_mark_game_library(const char *game_id, const char *title_id)
+ng_app_replace_catalog(NgCatalog *catalog, unsigned generation,
+                       const char *const failed_sources[], size_t failure_count,
+                       uint64_t probe_started_at)
 {
-    return mark_game_copy_flag(game_id, title_id, 0);
-}
+    size_t retained[NG_MAX_GAMES];
+    size_t retained_count = 0;
 
-int
-ng_app_mark_game_homebrew(const char *game_id, const char *title_id)
-{
-    return mark_game_copy_flag(game_id, title_id, 1);
-}
-
-int
-ng_app_replace_catalog(NgGame *items, size_t count, unsigned generation, int incomplete)
-{
-    int applied = 0;
     pthread_mutex_lock(&g_app.lock);
-    if (generation == g_app.config_generation) {
-        pthread_mutex_lock(&g_app.catalog_lock);
-        if (incomplete && g_app.catalog.count) {
+    if (generation != g_app.config_generation) {
+        pthread_mutex_unlock(&g_app.lock);
+        return -1;
+    }
+    pthread_mutex_lock(&g_app.catalog_lock);
+    for (size_t index = 0; failure_count && index < g_app.catalog.count; index++) {
+        const NgGame *game = &g_app.catalog.items[index];
+        for (size_t source = 0; source < failure_count; source++) {
+            if (!strcmp(game->source_id, failed_sources[source])) {
+                retained[retained_count++] = index;
+                break;
+            }
+        }
+    }
+    size_t count = catalog->count;
+    if (count + retained_count > NG_MAX_GAMES) {
+        count = NG_MAX_GAMES - retained_count;
+        ng_log_info("游戏库已达到 %d 个资源的上限", NG_MAX_GAMES);
+    }
+    size_t total = count + retained_count;
+    if (total > catalog->capacity) {
+        NgGame *items = realloc(catalog->items, total * sizeof(*items));
+        if (!items) {
             pthread_mutex_unlock(&g_app.catalog_lock);
             pthread_mutex_unlock(&g_app.lock);
-            return -1;
+            return -2;
         }
-        for (size_t i = 0; i < count; i++) {
-            uint64_t measured;
-            if (items[i].size != 0) continue;
-            measured = measured_size_get_locked(items[i].id);
-            if (measured > 0) items[i].size = measured;
-        }
-        if (count == g_app.catalog.count &&
-            (!count || !memcmp(items, g_app.catalog.items, count * sizeof(*items)))) {
-            free(items);
-        } else {
-            free_catalog(&g_app.catalog);
-            g_app.catalog.items = items;
-            g_app.catalog.count = count;
-            g_app.catalog.capacity = count;
-            g_app.catalog_revision++;
-        }
-        pthread_mutex_unlock(&g_app.catalog_lock);
-        applied = 1;
+        catalog->items = items;
+        catalog->capacity = total;
     }
+    preserve_install_confirmations(catalog->items, count, probe_started_at);
+    for (size_t index = 0; index < count; index++) {
+        NgGame *game = &catalog->items[index];
+        if (!game->size) game->size = measured_size_get_locked(game->id);
+    }
+    for (size_t index = 0; index < retained_count; index++) {
+        catalog->items[count + index] = g_app.catalog.items[retained[index]];
+    }
+    catalog->count = total;
+    if (total > 1) qsort(catalog->items, total, sizeof(*catalog->items), compare_games);
+    if (total == g_app.catalog.count &&
+        (!total || !memcmp(catalog->items, g_app.catalog.items, total * sizeof(*catalog->items)))) {
+        free_catalog(catalog);
+    } else {
+        free_catalog(&g_app.catalog);
+        g_app.catalog = *catalog;
+        memset(catalog, 0, sizeof(*catalog));
+        g_app.catalog_revision++;
+    }
+    pthread_mutex_unlock(&g_app.catalog_lock);
     pthread_mutex_unlock(&g_app.lock);
-    return applied;
+    return (int)total;
 }
 
 uint64_t

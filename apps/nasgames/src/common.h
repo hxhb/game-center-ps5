@@ -7,7 +7,8 @@
 #include <time.h>
 
 #define NG_APP_NAME "Game Center"
-#define NG_VERSION "1.0.13"
+#define NG_ELF_NAME "game-center.elf"
+#define NG_VERSION "1.0.14"
 
 #define NG_MAX_SOURCES 16
 #define NG_MAX_ROOTS 12
@@ -120,6 +121,10 @@ typedef struct {
     int base_installed;
     int library_copy;
     int homebrew_copy;
+    uint64_t base_confirmed_until;
+    uint64_t package_confirmed_until;
+    uint64_t library_confirmed_until;
+    uint64_t homebrew_confirmed_until;
 } NgGame;
 
 typedef struct {

@@ -61,9 +61,9 @@ static void
 set_process_name(void)
 {
 #ifdef __PROSPERO__
-    int rc = sceKernelSetProcessName("nasgames.elf");
-    if (rc != 0) klog_printf("nasgames.elf: sceKernelSetProcessName -> %d\n", rc);
-    syscall(SYS_thr_set_name, -1, "nasgames.elf");
+    int rc = sceKernelSetProcessName(NG_ELF_NAME);
+    if (rc != 0) klog_printf(NG_ELF_NAME ": sceKernelSetProcessName -> %d\n", rc);
+    syscall(SYS_thr_set_name, -1, NG_ELF_NAME);
 #endif
 }
 
@@ -112,7 +112,7 @@ static void
 startup_log(const char *message)
 {
 #ifdef __PROSPERO__
-    klog_printf("nasgames.elf: %s\n", message);
+    klog_printf(NG_ELF_NAME ": %s\n", message);
 #else
     (void)message;
 #endif

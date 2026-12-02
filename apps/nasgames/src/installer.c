@@ -347,6 +347,7 @@ typedef int (*GetInstallStatusFn)(const char *, void *);
 typedef int (*GetPatchInstallStatusFn)(const char *, void *);
 typedef int (*CancelInstallFn)(const char *);
 typedef int (*AppInstInitializeFn)(void);
+typedef int (*AppExistsFn)(const char *, int *);
 
 int sceUserServiceInitialize(void *);
 
@@ -359,6 +360,7 @@ static int appinst_loaded;
 static int appinst_load_result;
 static int appinst_initialized;
 static AppInstInitializeFn appinst_initialize;
+static AppExistsFn appinst_app_exists;
 static InstallTitleDirFn appinst_install_title_dir;
 static InstallByPackageFn appinst_install_by_package;
 static InstallAllFn appinst_install_all;
@@ -518,6 +520,8 @@ ensure_appinst_util(char *error, size_t error_size)
             appinst_initialized = init_rc == 0;
             ng_log_info("sceAppInstUtilInitialize rc=0x%08x", (unsigned)init_rc);
         }
+        appinst_app_exists = (AppExistsFn)resolve_appinst_symbol(
+            appinst_kernel_handle, "sceAppInstUtilAppExists", NULL, 0);
         appinst_install_title_dir = (InstallTitleDirFn)resolve_appinst_symbol(
             appinst_kernel_handle, "sceAppInstUtilAppInstallTitleDir",
             appinst_title_dir_error, sizeof(appinst_title_dir_error));
@@ -730,7 +734,7 @@ wait_for_pkg_install(const NgGame *game, const char *content_id,
 static int
 ps5_nmount_pairs(const char *const pairs[][2], int pair_count, int flags)
 {
-    struct iovec iov[12];
+    struct iovec iov[16];
     int n = 0;
 
     if (pair_count * 2 > (int)(sizeof(iov) / sizeof(iov[0]))) return -1;
@@ -777,15 +781,17 @@ mount_folder(const char *tid, const char *src, char *error, size_t error_size)
         return -1;
     }
     snprintf(dst, sizeof(dst), "/system_ex/app/%s", tid);
-    if (ensure_dir(dst) != 0 && errno == EROFS) {
+    int dir_result = ensure_dir(dst);
+    if (dir_result != 0 && errno == EROFS) {
         if (remount_system_ex() != 0) {
             snprintf(error, error_size, "无法将 /system_ex 重新挂载为可写: %s", strerror(errno));
             return -1;
         }
-        if (ensure_dir(dst) != 0) {
-            snprintf(error, error_size, "无法创建 %s: %s", dst, strerror(errno));
-            return -1;
-        }
+        dir_result = ensure_dir(dst);
+    }
+    if (dir_result != 0) {
+        snprintf(error, error_size, "无法创建 %s: %s", dst, strerror(errno));
+        return -1;
     }
     if (unmount(dst, 0) != 0 && errno != EINVAL && errno != ENOENT) {
         snprintf(error, error_size, "无法卸载旧挂载点 %s: %s", dst, strerror(errno));
@@ -866,7 +872,20 @@ ps5_register_folder(const char *tid, const char *src, char *error, size_t error_
         return -1;
     }
     if (mount_folder(tid, src, error, error_size) != 0) return -1;
-    return ng_installer_register_title(tid, "/user/app/", error, error_size);
+    if (ng_installer_register_title(tid, "/user/app/", error, error_size) == 0) return 0;
+
+    char dst[NG_PATH_LEN];
+    snprintf(dst, sizeof(dst), "/system_ex/app/%s", tid);
+    if (unmount(dst, 0) != 0 && errno != EINVAL && errno != ENOENT) {
+        int rollback_error = errno;
+        size_t length = strlen(error);
+        if (length < error_size) {
+            snprintf(error + length, error_size - length, "，卸载失败: %s",
+                     strerror(rollback_error));
+        }
+        ng_log_error("注册 %s 失败且无法撤销挂载 %s: %s", tid, dst, strerror(rollback_error));
+    }
+    return -1;
 }
 
 int
@@ -1033,6 +1052,23 @@ ps5_install_pkg(const NgGame *game, char *error, size_t error_size)
     return install_begin_commit();
 }
 #endif
+
+int
+ng_installer_title_registered(const char *title_id)
+{
+#ifdef __PROSPERO__
+    char error[NG_ERROR_LEN];
+    int exists = 0;
+
+    if (ensure_appinst_util(error, sizeof(error)) != 0 || !appinst_app_exists ||
+        appinst_initialize_safe() != 0) return -1;
+    if (appinst_app_exists(title_id, &exists) != 0) return -1;
+    return exists != 0;
+#else
+    (void)title_id;
+    return -1;
+#endif
+}
 
 static int
 copy_remote_file(NgSource *source, const char *remote, const char *local,
@@ -1346,7 +1382,7 @@ install_folder(const NgGame *game, NgSource *source, NgInstallTarget target,
             if (result != 0) goto out;
             ng_app_job_update("注册标题", "目标目录已存在，正在重新挂载并注册", 99, 0, 0);
             result = ps5_register_folder(game->title_id, dest, error, error_size);
-            if (result == 0) ng_app_mark_game_library(game->id, game->title_id);
+            if (result == 0) ng_app_mark_game_copied(game->title_id, NG_INSTALL_LIBRARY);
             goto out;
         }
     } else if (path_exists(dest)) {
@@ -1455,7 +1491,7 @@ install_folder(const NgGame *game, NgSource *source, NgInstallTarget target,
     }
     staging_created = 0;
     if (target == NG_INSTALL_LIBRARY) {
-        ng_app_mark_game_library(game->id, game->title_id);
+        ng_app_mark_game_copied(game->title_id, NG_INSTALL_LIBRARY);
         ng_app_job_update("注册标题", "正在挂载并注册到主界面", 99, done, total);
         result = ps5_register_folder(game->title_id, dest, error, error_size);
     } else {
@@ -1515,16 +1551,16 @@ run_install_task(InstallTask *task)
     if (task->keep_awake) ng_keep_awake_stop();
     if (rc == 0) {
         if (task->game.type == NG_GAME_PKG) {
-            snprintf(done_message, sizeof(done_message), "PKG 安装完成，正在刷新安装状态");
-            ng_app_mark_game_installed(task->game.id, task->game.title_id);
+            snprintf(done_message, sizeof(done_message), "PKG 安装完成");
+            ng_app_mark_game_installed(&task->game);
         } else if (task->target == NG_INSTALL_LIBRARY) {
             snprintf(done_message, sizeof(done_message), "文件夹游戏已注册到主界面");
-            ng_app_mark_game_installed(task->game.id, task->game.title_id);
+            ng_app_mark_game_installed(&task->game);
         } else {
             snprintf(done_message, sizeof(done_message),
                      "已安装到 PS5 本机 /data/homebrew/%s",
                      task->game.title_id);
-            ng_app_mark_game_homebrew(task->game.id, task->game.title_id);
+            ng_app_mark_game_copied(task->game.title_id, NG_INSTALL_HOMEBREW);
         }
         ng_app_job_set(NG_JOB_DONE, &task->game, target, "完成",
                        done_message, 100, 0, 0);
@@ -1846,8 +1882,12 @@ ng_installer_remount_imported(void)
         if (entry->d_name[0] == '.' || !ng_valid_title_id(entry->d_name)) continue;
         snprintf(src, sizeof(src), "%s/%s", library, entry->d_name);
         snprintf(check, sizeof(check), "%s/eboot.bin", src);
-        if (!readable_regular_file(check)) continue;
-        if (mount_folder(entry->d_name, src, error, sizeof(error)) != 0) {
+        if (!readable_regular_file(check) || !has_title_metadata(src)) continue;
+        int registered = ng_installer_title_registered(entry->d_name);
+        if (registered <= 0) {
+            ng_log_info("跳过重挂载 %s: %s", entry->d_name,
+                        registered == 0 ? "标题未注册" : "无法确认标题注册状态");
+        } else if (mount_folder(entry->d_name, src, error, sizeof(error)) != 0) {
             ng_log_error("重挂载 %s 失败: %s", entry->d_name, error);
         } else {
             ng_log_info("已重挂载导入游戏 %s", entry->d_name);

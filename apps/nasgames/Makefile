@@ -42,7 +42,7 @@ SOURCES := \
 CFLAGS := -Wall -Wextra -Werror -g -O2 -std=gnu11 -D_GNU_SOURCE \
 	-DNASGAMES_WITH_SMB -I$(APP_DIR)/third_party/stb
 LDADD := -lSceUserService -lSceSystemService
-ELF := nasgames.elf
+ELF := game-center.elf
 HOST_ELF := $(BUILD)/nasgames-host
 HOST_SOURCES := $(filter-out src/source_smb.c $(UI_SOURCE),$(SOURCES))
 HOST_OBJECTS := $(patsubst src/%.c,$(BUILD)/host-obj/%.o,$(HOST_SOURCES)) \

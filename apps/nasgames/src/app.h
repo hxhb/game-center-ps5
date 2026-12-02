@@ -60,10 +60,11 @@ int ng_app_apply_config(const char *json, char *error, size_t error_size);
 NgSource *ng_app_get_source(const char *id);
 int ng_app_copy_game(const char *id, NgGame *out);
 int ng_app_copy_game_source(const char *id, NgGame *game, NgSource **source);
-int ng_app_mark_game_installed(const char *game_id, const char *title_id);
-int ng_app_mark_game_library(const char *game_id, const char *title_id);
-int ng_app_mark_game_homebrew(const char *game_id, const char *title_id);
-int ng_app_replace_catalog(NgGame *items, size_t count, unsigned generation, int incomplete);
+void ng_app_mark_game_installed(const NgGame *installed);
+void ng_app_mark_game_copied(const char *title_id, NgInstallTarget target);
+int ng_app_replace_catalog(NgCatalog *catalog, unsigned generation,
+                           const char *const failed_sources[], size_t failure_count,
+                           uint64_t probe_started_at);
 uint64_t ng_app_request_scan(void);
 void ng_app_wake_scanner(void);
 void ng_app_wait_scan_signal(unsigned int timeout_ms);

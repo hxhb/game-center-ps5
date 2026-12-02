@@ -1347,9 +1347,9 @@ handle_static(const HttpRequest *req, HttpResponse *resp)
             char etag[48];
             char extra[192];
             char *ver = query_get(req->query, "v");
-            int versioned = ver && !strcmp(ver, NG_VERSION);
+            int versioned = ver && !strcmp(ver, ng_ui_assets[i].fingerprint);
             free(ver);
-            snprintf(etag, sizeof(etag), "\"gc-%s\"", NG_VERSION);
+            snprintf(etag, sizeof(etag), "\"gc-%s\"", ng_ui_assets[i].fingerprint);
             snprintf(extra, sizeof(extra),
                      "Cache-Control: %s\r\nETag: %s\r\n",
                      versioned ? "public, max-age=31536000, immutable" : "no-cache",

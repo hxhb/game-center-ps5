@@ -1,4 +1,5 @@
 #include "log.h"
+#include "common.h"
 
 #include <pthread.h>
 #include <stdarg.h>
@@ -97,7 +98,7 @@ log_write(const char *level, const char *fmt, va_list ap)
 
     pthread_mutex_lock(&log_lock);
 #ifdef __PROSPERO__
-    klog_printf("nasgames.elf %s", line);
+    klog_printf(NG_ELF_NAME " %s", line);
 #endif
     if (log_file) {
         size_t length = strlen(line);

@@ -112,6 +112,13 @@ read_cmdline(long pid, char *buffer, size_t buffer_size)
 }
 
 static int
+game_center_process_name(const char *name)
+{
+    return !strcmp(name, "game-center.elf") || !strcmp(name, "nasgames.elf") ||
+           !strcmp(name, "NASGames");
+}
+
+static int
 is_nasgames_process(long pid)
 {
     char name[128];
@@ -124,17 +131,17 @@ is_nasgames_process(long pid)
     memset(&process, 0, sizeof(process));
     if (sysctl(mib, sizeof(mib) / sizeof(mib[0]), &process, &size, NULL, 0) == 0 &&
         size > offsetof(struct kinfo_proc, ki_comm) && process.ki_pid == pid) {
-        return !strcmp(process.ki_comm, "nasgames.elf") || !strcmp(process.ki_comm, "NASGames");
+        return game_center_process_name(process.ki_comm);
     }
 #endif
 
     if (read_process_name(pid, name, sizeof(name)) == 0) {
-        return !strcmp(name, "nasgames.elf") || !strcmp(name, "NASGames");
+        return game_center_process_name(name);
     }
     if (read_cmdline(pid, command, sizeof(command)) == 0) {
         command[strcspn(command, " ")] = '\0';
         const char *base = strrchr(command, '/');
-        return !strcmp(base ? base + 1 : command, "nasgames.elf");
+        return game_center_process_name(base ? base + 1 : command);
     }
     return 0;
 }

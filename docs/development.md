@@ -10,7 +10,7 @@ make bootstrap
 make nasgames
 ```
 
-`make nasgames` 构建 `apps/nasgames/nasgames.elf`，并将 `apps/nasgames/ui/` 中的资源嵌入 ELF。首次构建会获取 libsmb2 6.2。工具链、依赖下载、生成的资源数组和构建输出均在本地生成。
+`make nasgames` 构建 `apps/nasgames/game-center.elf`，并将 `apps/nasgames/ui/` 中的资源嵌入 ELF。首次构建会获取 libsmb2 6.2。工具链、依赖下载、生成的资源数组和构建输出均在本地生成。
 
 重新构建发布包时，先把 `nasgames-<版本>-source.tar.gz` 中归档的 `.deps/libsmb2-6.2` 放到解压目录的对应位置，再运行 `make bootstrap` 和 `make nasgames`。`make bootstrap` 会验证并获取 SDK、Clang/LLD 和 socat。归档中的 `.deps/libsmb2-6.2` 与上游 SDK 源码是重新构建所需工具的源码和许可材料。
 

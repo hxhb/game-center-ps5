@@ -6,7 +6,7 @@ source "${ROOT}/scripts/env.sh"
 
 PORT="${NASGAMES_PORT:-8098}"
 BASE_URL="http://${PS5_HOST}:${PORT}"
-APP_ELF="${ROOT}/apps/nasgames/nasgames.elf"
+APP_ELF="${ROOT}/apps/nasgames/game-center.elf"
 PREPARE_ELF="${ROOT}/apps/nasgames/build/release-prepare.elf"
 
 for command in curl jq; do

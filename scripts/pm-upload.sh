@@ -29,6 +29,9 @@ fi
 
 pm_url="${PM_URL:-http://${PS5_HOST}:8084}"
 filename="$(basename -- "${payload}")"
+if [[ "${filename}" == "game-center.elf" ]]; then
+    filename="nasgames.elf"
+fi
 stem="${filename%.*}"
 slot="local/${stem}"
 request_header=(-H "X-PLDMGR-Request: 1")

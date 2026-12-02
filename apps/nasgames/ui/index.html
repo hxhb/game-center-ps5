@@ -3,29 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#070a12">
+  <meta name="theme-color" content="#10151e">
   <meta name="game-center-version" content="1.0.13">
   <title>Game Center</title>
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
-  <link rel="stylesheet" href="/app.css?v=1.0.13">
+  <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-  <div class="ambient ambient-a"></div>
-  <div class="ambient ambient-b"></div>
   <div id="shell" class="shell">
     <header class="topbar">
       <div class="brand" aria-label="Game Center">
         <span class="brand-mark"><img src="/icon.svg" alt=""></span>
-        <span class="brand-copy">
-          <strong>GAME CENTER</strong>
-          <small>REMOTE LIBRARY</small>
-        </span>
+        <strong class="brand-copy">Game Center</strong>
       </div>
 
       <nav id="filters" class="filters" aria-label="游戏筛选">
-        <button class="filter is-active" data-filter="all">全部</button>
-        <button class="filter" data-filter="installed">已安装</button>
-        <button class="filter" data-filter="notInstalled">未安装</button>
+        <button class="filter is-active" data-filter="all" aria-pressed="true">全部</button>
+        <button class="filter" data-filter="installed" aria-pressed="false">已安装</button>
+        <button class="filter" data-filter="notInstalled" aria-pressed="false">未安装</button>
         <span class="filter-divider" aria-hidden="true"></span>
         <div id="formatFilter" class="filter-format">
           <button id="formatFilterButton" class="filter filter-format-button"
@@ -55,13 +50,13 @@
       </nav>
 
       <div class="top-actions">
-        <label class="searchbox" aria-label="搜索游戏">
+        <label class="searchbox">
           <svg class="search-icon icon-svg" viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="11" cy="11" r="6.5"></circle>
             <path d="m16 16 4.2 4.2"></path>
           </svg>
           <input id="search" type="search" autocomplete="off" spellcheck="false"
-                 placeholder="搜索标题 / Title ID">
+                 aria-label="搜索游戏标题或 Title ID" placeholder="标题 / Title ID">
         </label>
         <button id="scanButton" class="icon-button" title="重新扫描" aria-label="重新扫描">
           <svg class="icon-refresh icon-svg" viewBox="0 0 24 24" aria-hidden="true">
@@ -71,19 +66,17 @@
         </button>
         <div id="transferShell" class="transfer-shell">
           <button id="transferButton" class="icon-button transfer-button"
-                  title="传输任务" aria-label="传输任务" aria-expanded="false">
+                  title="传输任务" aria-label="传输任务" aria-expanded="false" aria-controls="transferPanel">
             <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 3v10M8 9l4 4 4-4"></path>
               <path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"></path>
             </svg>
             <span id="transferBadge" class="transfer-badge" hidden></span>
           </button>
+          <div id="transferBackdrop" class="transfer-backdrop" hidden></div>
           <section id="transferPanel" class="transfer-panel" hidden aria-live="polite">
             <header class="transfer-head">
-              <div>
-                <p>TRANSFER QUEUE</p>
-                <h3 id="transferTitle">传输任务</h3>
-              </div>
+              <h3 id="transferTitle">传输任务</h3>
               <button id="transferClose" class="transfer-close" aria-label="关闭传输面板">×</button>
             </header>
             <div class="transfer-current">
@@ -129,10 +122,7 @@
 
     <main class="content">
       <section class="library-head">
-        <div class="library-heading">
-          <h1>游戏库</h1>
-          <div id="libraryStats" class="library-stats" aria-label="游戏库概览"></div>
-        </div>
+        <h1>游戏库</h1>
         <div id="libraryMeta" class="library-meta">
           <span id="gameCount">0 个游戏</span>
           <span id="sourceSummary" class="meta-divider">未配置连接</span>
@@ -191,7 +181,7 @@
     </div>
   </section>
 
-  <section id="detailPanel" class="detail-panel" hidden aria-modal="true" role="dialog">
+  <section id="detailPanel" class="detail-panel" hidden aria-modal="true" role="dialog" aria-labelledby="detailTitle">
     <div id="detailBackdrop" class="detail-backdrop"></div>
     <article class="detail-card">
       <button id="detailClose" class="close-button" aria-label="关闭详情">×</button>
@@ -201,8 +191,8 @@
         <div class="detail-main">
           <div id="detailCover" class="detail-cover"></div>
           <div class="detail-copy">
-            <div id="detailFormat" class="detail-format-line"></div>
             <h2 id="detailTitle">游戏</h2>
+            <p id="detailFormat" class="detail-format-line"></p>
             <p id="detailSubtitle" class="detail-subtitle"></p>
             <p id="detailPath" class="detail-path"></p>
           </div>
@@ -210,10 +200,7 @@
         <aside class="detail-side">
           <div id="detailActionPanel" class="detail-action-panel">
             <div id="detailPanelHead" class="detail-panel-head">
-              <div>
-                <p>INSTALL &amp; CONTENT</p>
-                <h3 id="detailActionTitle">安装与内容</h3>
-              </div>
+              <h3 id="detailActionTitle">安装与内容</h3>
               <span id="detailInstallStatus" class="detail-install-status">可安装</span>
             </div>
             <div id="detailStorage" class="detail-storage" hidden></div>
@@ -241,13 +228,11 @@
     </article>
   </section>
 
-  <section id="settingsPanel" class="modal-layer" hidden aria-modal="true" role="dialog">
+  <section id="settingsPanel" class="modal-layer" hidden aria-modal="true" role="dialog" aria-labelledby="settingsTitle">
     <div class="sheet settings-sheet settings-center">
       <header class="sheet-head">
         <div>
-          <p class="eyebrow">CONTROL CENTER</p>
-          <h2>设置</h2>
-          <p class="settings-subtitle">管理游戏来源、扫描行为、安装服务和运行诊断。</p>
+          <h2 id="settingsTitle">设置</h2>
         </div>
         <button id="settingsClose" class="close-button dark" aria-label="关闭设置">×</button>
       </header>
@@ -279,9 +264,7 @@
           <section class="settings-page is-active" data-settings-page="overview">
             <div class="settings-page-head">
               <div>
-                <p>OVERVIEW</p>
                 <h3>游戏库状态</h3>
-                <span>连接、游戏库与需要关注内容的实时概览。</span>
               </div>
             </div>
             <section class="settings-overview" aria-label="连接概览">
@@ -312,31 +295,12 @@
               <div id="settingsHealth" class="settings-health" hidden></div>
             </section>
             <div id="settingsAttentionList" class="settings-attention-list" hidden></div>
-            <div class="settings-quick-grid">
-              <button class="settings-quick-card" data-settings-jump="connections">
-                <span>⇄</span>
-                <strong>管理远程连接</strong>
-                <small>添加 SMB、FTP 或本地游戏来源</small>
-              </button>
-              <button class="settings-quick-card" data-settings-jump="global">
-                <span>⚙</span>
-                <strong>调整全局设置</strong>
-                <small>扫描频率、启动行为与安装保活</small>
-              </button>
-              <button class="settings-quick-card" data-settings-jump="logs">
-                <span>≡</span>
-                <strong>查看运行日志</strong>
-                <small>检查连接失败与安装错误</small>
-              </button>
-            </div>
           </section>
 
           <section class="settings-page" data-settings-page="global">
             <div class="settings-page-head">
               <div>
-                <p>GLOBAL</p>
                 <h3>全局设置</h3>
-                <span>这些设置对 Game Center 的所有连接和安装任务生效。</span>
               </div>
             </div>
             <section class="settings-card">
@@ -388,7 +352,6 @@
           <section class="settings-page" data-settings-page="connections">
             <div class="settings-page-head settings-page-head-actions">
               <div>
-                <p>SOURCES</p>
                 <h3>远程连接</h3>
                 <span>支持多个 SMB、FTP 或本地目录，每个来源可扫描多个路径。</span>
               </div>
@@ -399,7 +362,7 @@
               </div>
             </div>
             <div class="connections-toolbar">
-              <span><i></i>连接配置会随设置一起保存，并在扫描时并行验证。</span>
+              <span>保存设置后验证连接和扫描目录。</span>
               <span id="connectionsToolbarCount">0 个来源</span>
             </div>
             <div id="connectionsList" class="connection-list"></div>
@@ -408,7 +371,6 @@
           <section class="settings-page" data-settings-page="logs">
             <div class="settings-page-head settings-page-head-actions">
               <div>
-                <p>DIAGNOSTICS</p>
                 <h3>运行日志</h3>
                 <span>日志保存在数据目录的 <code>nasgames.log</code>。</span>
               </div>
@@ -428,11 +390,10 @@
     </div>
   </section>
 
-  <section id="editorPanel" class="modal-layer modal-layer-top" hidden aria-modal="true" role="dialog">
+  <section id="editorPanel" class="modal-layer modal-layer-top" hidden aria-modal="true" role="dialog" aria-labelledby="editorTitle">
     <div class="sheet editor-sheet">
       <header class="sheet-head">
         <div>
-          <p class="eyebrow">CONNECTION</p>
           <h2 id="editorTitle">编辑连接</h2>
         </div>
         <button id="editorClose" class="close-button dark" aria-label="关闭">×</button>
@@ -568,13 +529,12 @@
     </div>
   </section>
 
-  <section id="browserPanel" class="modal-layer modal-layer-highest" hidden aria-modal="true" role="dialog">
+  <section id="browserPanel" class="modal-layer modal-layer-highest" hidden aria-modal="true" role="dialog" aria-labelledby="browserTitle">
     <div class="sheet browser-sheet">
       <header class="sheet-head">
         <div>
-          <p class="eyebrow">REMOTE FILES</p>
           <div class="browser-heading">
-            <h2>选择扫描目录</h2>
+            <h2 id="browserTitle">选择扫描目录</h2>
             <span id="browserSourceLabel" class="browser-source-badge">SMB</span>
           </div>
         </div>
@@ -623,9 +583,8 @@
     </div>
   </section>
 
-  <section id="confirmPanel" class="modal-layer modal-layer-highest" hidden aria-modal="true" role="dialog">
+  <section id="confirmPanel" class="modal-layer modal-layer-highest" hidden aria-modal="true" role="dialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
     <div class="confirm-card">
-      <p class="eyebrow">PLEASE CONFIRM</p>
       <h2 id="confirmTitle">确认操作</h2>
       <p id="confirmMessage"></p>
       <div class="button-row confirm-actions">
@@ -636,6 +595,6 @@
   </section>
 
   <div id="toastStack" class="toast-stack" aria-live="polite"></div>
-  <script src="/app.js?v=1.0.13"></script>
+  <script src="/app.js"></script>
 </body>
 </html>

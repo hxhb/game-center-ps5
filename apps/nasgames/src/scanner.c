@@ -30,18 +30,12 @@
 #define ART_THUMB_HEIGHT 1080
 #define ART_THUMB_QUALITY 86
 
-typedef struct {
-    NgGame *items;
-    size_t count;
-    size_t capacity;
-} GameVec;
-
 static pthread_t scanner_thread;
 static int scanner_running;
 static atomic_int scanner_stop;
 
 static int
-game_vec_add(GameVec *vec, const NgGame *game)
+game_vec_add(NgCatalog *vec, const NgGame *game)
 {
     NgGame *items;
     size_t cap;
@@ -151,12 +145,13 @@ is_skipped_dir(const char *name)
 }
 
 static int
-duplicate_folder(const GameVec *vec, const char *tid)
+duplicate_folder(const NgCatalog *vec, const NgGame *candidate)
 {
-    if (!tid || !tid[0]) return 0;
     for (size_t i = 0; i < vec->count; i++) {
-        if (vec->items[i].type == NG_GAME_FOLDER &&
-            !strcmp(vec->items[i].title_id, tid)) {
+        const NgGame *game = &vec->items[i];
+        if (game->type == NG_GAME_FOLDER && game->packing == candidate->packing &&
+            !strcmp(game->source_id, candidate->source_id) &&
+            !strcmp(game->title_id, candidate->title_id)) {
             return 1;
         }
     }
@@ -164,19 +159,16 @@ duplicate_folder(const GameVec *vec, const char *tid)
 }
 
 static int
-duplicate_pkg(const GameVec *vec, const char *tid, NgPkgKind kind,
-              const char *version, const char *content_id)
+duplicate_pkg(const NgCatalog *vec, const NgGame *candidate)
 {
-    const char *candidate_id = content_id ? content_id : "";
-
-    if (!tid || !tid[0]) return 0;
+    if (!candidate->title_id[0]) return 0;
     for (size_t i = 0; i < vec->count; i++) {
         const NgGame *game = &vec->items[i];
-        if (game->type != NG_GAME_PKG || strcmp(game->title_id, tid)) continue;
-        if (game->pkg_kind != kind) continue;
-        if (strcmp(game->version, version ? version : "")) continue;
-        if (candidate_id[0] && game->content_id[0] &&
-            strcasecmp(game->content_id, candidate_id)) {
+        if (game->type != NG_GAME_PKG || strcmp(game->source_id, candidate->source_id) ||
+            strcmp(game->title_id, candidate->title_id) || game->pkg_kind != candidate->pkg_kind ||
+            strcmp(game->version, candidate->version)) continue;
+        if (candidate->content_id[0] && game->content_id[0] &&
+            strcasecmp(game->content_id, candidate->content_id)) {
             continue;
         }
         return 1;
@@ -293,7 +285,7 @@ inherit_art_file(const NgConfig *cfg, NgGame *game, const char *source_path,
 }
 
 static void
-inherit_catalog_art(const NgConfig *cfg, GameVec *games)
+inherit_catalog_art(const NgConfig *cfg, NgCatalog *games)
 {
     for (size_t i = 0; i < games->count; i++) {
         NgGame *game = &games->items[i];
@@ -349,7 +341,7 @@ inherit_catalog_art(const NgConfig *cfg, GameVec *games)
 
 static int
 add_folder_game(NgSource *source, const NgConfig *cfg, const char *source_name,
-                const char *path, const NgSourceList *listing, GameVec *games)
+                const char *path, const NgSourceList *listing, NgCatalog *games)
 {
     char param_path[NG_PATH_LEN];
     char icon_path[NG_PATH_LEN];
@@ -360,13 +352,15 @@ add_folder_game(NgSource *source, const NgConfig *cfg, const char *source_name,
     char *data = NULL;
     size_t data_size = 0;
     NgPkgMeta meta;
-    NgInstallState state;
     NgGame game;
     const NgSourceEntry *index;
+    int json_read;
+    int sfo_read = 0;
 
     memset(&meta, 0, sizeof(meta));
     relative_path(param_path, sizeof(param_path), path, "sce_sys/param.json");
-    if (ng_source_read_all(source, param_path, NG_MAX_META_BYTES, &data, &data_size) >= 0) {
+    json_read = ng_source_read_all(source, param_path, NG_MAX_META_BYTES, &data, &data_size);
+    if (json_read >= 0) {
         if (ng_app_meta_from_json(data, &meta) != 0) {
             ng_log_error("%s: 无效的 param.json", path);
         }
@@ -375,7 +369,8 @@ add_folder_game(NgSource *source, const NgConfig *cfg, const char *source_name,
     }
     if (!ng_valid_title_id(meta.title_id)) {
         relative_path(param_path, sizeof(param_path), path, "sce_sys/param.sfo");
-        if (ng_source_read_all(source, param_path, NG_MAX_META_BYTES, &data, &data_size) >= 0) {
+        sfo_read = ng_source_read_all(source, param_path, NG_MAX_META_BYTES, &data, &data_size);
+        if (sfo_read >= 0) {
             if (ng_app_meta_from_sfo(data, data_size, &meta) != 0) {
                 ng_log_error("%s: 无效的 param.sfo", path);
             }
@@ -384,13 +379,27 @@ add_folder_game(NgSource *source, const NgConfig *cfg, const char *source_name,
         }
     }
     if (!ng_valid_title_id(meta.title_id)) {
+        if (json_read < 0 || sfo_read < 0) {
+            NgSourceList metadata;
+            relative_path(param_path, sizeof(param_path), path, "sce_sys");
+            ng_source_list_init(&metadata);
+            int result = ng_source_list_dir(source, param_path, &metadata);
+            const NgSourceEntry *json = find_entry(&metadata, "param.json");
+            const NgSourceEntry *sfo = find_entry(&metadata, "param.sfo");
+            int unreadable = result != 0 ||
+                (json_read < 0 && json && !json->is_dir && json->size <= NG_MAX_META_BYTES) ||
+                (sfo_read < 0 && sfo && !sfo->is_dir && sfo->size <= NG_MAX_META_BYTES);
+            ng_source_list_free(&metadata);
+            if (unreadable) {
+                ng_log_error("source %s: 无法读取 %s 的标题元数据", source->config.id, path);
+                return -1;
+            }
+        }
         return 0;
     }
     if (!meta.title_name[0]) {
         ng_strlcpy(meta.title_name, meta.title_id, sizeof(meta.title_name));
     }
-    if (duplicate_folder(games, meta.title_id)) return 0;
-
     memset(&game, 0, sizeof(game));
     ng_make_game_id(game.id, sizeof(game.id), source->config.id, path);
     ng_strlcpy(game.source_id, source->config.id, sizeof(game.source_id));
@@ -406,22 +415,11 @@ add_folder_game(NgSource *source, const NgConfig *cfg, const char *source_name,
     game.pkg_kind = NG_PKG_BASE;
     game.packing = NG_PACK_PLAIN;
     index = find_entry(listing, "ampr_zstd.index");
-    if (index) game.packing = NG_PACK_ZSTD;
+    if (index && !index->is_dir) game.packing = NG_PACK_ZSTD;
     index = find_entry(listing, "ampr_assets.index");
-    if (index) game.packing = NG_PACK_LZ4;
+    if (index && !index->is_dir) game.packing = NG_PACK_LZ4;
+    if (duplicate_folder(games, &game)) return 1;
     game.installable = game.packing == NG_PACK_PLAIN;
-    if (ng_install_state_probe(cfg, game.title_id, NG_PKG_BASE, game.version,
-                               game.content_id, &state) == 0) {
-        game.base_installed = state.title_installed;
-        game.installed = state.package_installed;
-        game.install_known = state.package_known;
-        game.install_partial = state.package_partial;
-        ng_strlcpy(game.installed_version, state.title_version,
-                   sizeof(game.installed_version));
-        game.library_copy = state.library;
-        game.homebrew_copy = state.homebrew;
-    }
-
     relative_path(icon_path, sizeof(icon_path), path, "sce_sys/icon0.png");
     if (art_path(game.icon_file, sizeof(game.icon_file), cfg, game.id, "icon.png") != 0) {
         game.icon_file[0] = '\0';
@@ -499,7 +497,7 @@ find_sidecar(const NgSourceList *listing, const char *pkg_name, char *rel, size_
 static int
 add_pkg_game(NgSource *source, const NgConfig *cfg, const char *source_name,
              const char *dir, const NgSourceEntry *pkg, const NgSourceList *listing,
-             GameVec *games)
+             NgCatalog *games)
 {
     char path[NG_PATH_LEN];
     char sidecar_rel[NG_NAME_LEN];
@@ -515,7 +513,6 @@ add_pkg_game(NgSource *source, const NgConfig *cfg, const char *source_name,
     char *json = NULL;
     const NgSourceEntry *sidecar;
     NgPkgMeta meta;
-    NgInstallState state;
     NgGame game;
     NgJsonDoc doc;
     int root = 0;
@@ -604,21 +601,7 @@ add_pkg_game(NgSource *source, const NgConfig *cfg, const char *source_name,
         if (dot) *dot = '\0';
         ng_strlcpy(game.title_name, title, sizeof(game.title_name));
     }
-    if (ng_install_state_probe(cfg, game.title_id, game.pkg_kind, game.version,
-                               game.content_id, &state) == 0) {
-        game.base_installed = state.title_installed;
-        game.installed = state.package_installed;
-        game.install_known = state.package_known;
-        game.install_partial = state.package_partial;
-        ng_strlcpy(game.installed_version, state.title_version,
-                   sizeof(game.installed_version));
-        game.library_copy = state.library;
-        game.homebrew_copy = state.homebrew;
-    }
-    if (duplicate_pkg(games, game.title_id, game.pkg_kind, game.version,
-                      game.content_id)) {
-        return 0;
-    }
+    if (duplicate_pkg(games, &game)) return 0;
 
     if (meta.has_icon) {
         if (art_path(game.icon_file, sizeof(game.icon_file), cfg, game.id, "icon.png") == 0) {
@@ -691,7 +674,7 @@ add_pkg_game(NgSource *source, const NgConfig *cfg, const char *source_name,
 
 static int
 scan_dir(NgSource *source, const NgConfig *cfg, const char *source_name,
-         const char *path, int depth, GameVec *games)
+         const char *path, int depth, NgCatalog *games)
 {
     NgSourceList list;
     const NgSourceEntry *eboot;
@@ -719,7 +702,7 @@ scan_dir(NgSource *source, const NgConfig *cfg, const char *source_name,
         }
     }
 
-    for (size_t i = 0; i < list.count; i++) {
+    for (size_t i = 0; i < list.count && games->count < NG_MAX_GAMES; i++) {
         const NgSourceEntry *entry = &list.items[i];
         if (scanner_stop) break;
         if (!entry->is_dir && ng_has_suffix_ci(entry->name, ".pkg")) {
@@ -727,7 +710,7 @@ scan_dir(NgSource *source, const NgConfig *cfg, const char *source_name,
         }
     }
     if (depth < cfg->max_scan_depth) {
-        for (size_t i = 0; i < list.count; i++) {
+        for (size_t i = 0; i < list.count && games->count < NG_MAX_GAMES; i++) {
             const NgSourceEntry *entry = &list.items[i];
             char child[NG_PATH_LEN];
             if (!entry->is_dir || is_skipped_dir(entry->name)) continue;
@@ -739,15 +722,23 @@ scan_dir(NgSource *source, const NgConfig *cfg, const char *source_name,
     return rc;
 }
 
-static int
-compare_games(const void *a, const void *b)
+static void
+probe_install_states(const NgConfig *cfg, NgCatalog *games)
 {
-    const NgGame *ga = a;
-    const NgGame *gb = b;
-    int rc = strcasecmp(ga->title_name, gb->title_name);
-    if (rc) return rc;
-    rc = strcasecmp(ga->source_name, gb->source_name);
-    return rc ? rc : strcmp(ga->id, gb->id);
+    for (size_t i = 0; i < games->count && !scanner_stop; i++) {
+        NgGame *game = &games->items[i];
+        NgInstallState state;
+        if (ng_install_state_probe(cfg, game->title_id, game->pkg_kind, game->version,
+                                   game->content_id, &state) != 0) continue;
+        game->base_installed = state.title_installed;
+        game->installed = state.package_installed;
+        game->install_known = state.package_known;
+        game->install_partial = state.package_partial;
+        ng_strlcpy(game->installed_version, state.title_version,
+                   sizeof(game->installed_version));
+        game->library_copy = state.library;
+        game->homebrew_copy = state.homebrew;
+    }
 }
 
 static int
@@ -757,11 +748,11 @@ run_scan(void)
     NgSource *sources[NG_MAX_SOURCES];
     int source_count;
     unsigned generation;
-    GameVec games;
+    NgCatalog games = {0};
+    const char *failed_sources[NG_MAX_SOURCES];
     char message[NG_ERROR_LEN];
-    int failures = 0;
+    size_t failures = 0;
 
-    memset(&games, 0, sizeof(games));
     cfg = malloc(sizeof(*cfg));
     if (!cfg) return -1;
     source_count = ng_app_scan_begin(cfg, sources, &generation);
@@ -770,34 +761,47 @@ run_scan(void)
     for (int i = 0; i < source_count && !scanner_stop; i++) {
         NgSource *source = sources[i];
         if (!source->config.enabled) continue;
+        size_t start = games.count;
+        int failed = start == NG_MAX_GAMES;
         for (int r = 0; r < source->config.root_count && !scanner_stop; r++) {
+            if (games.count == NG_MAX_GAMES) break;
             if (scan_dir(source, cfg, source->config.name, source->config.roots[r], 0,
                          &games) != 0) {
-                failures++;
+                failed = 1;
+                break;
             }
         }
+        if (failed) {
+            failed_sources[failures++] = source->config.id;
+            games.count = start;
+        }
+    }
+    int limit_reached = games.count == NG_MAX_GAMES;
+    uint64_t probe_started_at = 0;
+    if (!scanner_stop) {
+        inherit_catalog_art(cfg, &games);
+        probe_started_at = ng_now_monotonic_ms();
+        probe_install_states(cfg, &games);
     }
     if (scanner_stop) {
-        free(games.items);
         snprintf(message, sizeof(message), "扫描已停止");
     } else {
-        inherit_catalog_art(cfg, &games);
-        if (games.count > 1) qsort(games.items, games.count, sizeof(games.items[0]), compare_games);
-        int applied = ng_app_replace_catalog(games.items, games.count, generation, failures != 0);
-        if (applied <= 0) {
-            free(games.items);
-            if (applied < 0) {
-                snprintf(message, sizeof(message), "扫描不完整，%d 个扫描目录读取失败，保留现有游戏库", failures);
-            } else {
-                snprintf(message, sizeof(message), "连接设置已更新，等待重新扫描");
-            }
+        int count = ng_app_replace_catalog(&games, generation, failed_sources,
+                                           failures, probe_started_at);
+        if (count == -1) {
+            snprintf(message, sizeof(message), "连接设置已更新，等待重新扫描");
+        } else if (count < 0) {
+            snprintf(message, sizeof(message), "内存不足，无法更新游戏库");
+        } else if (limit_reached) {
+            snprintf(message, sizeof(message), "游戏库达到扫描上限，已加载 %d 个资源", count);
         } else if (failures) {
-            snprintf(message, sizeof(message), "扫描完成，%d 个扫描目录读取不完整，已加载 %zu 个资源",
-                     failures, games.count);
+            snprintf(message, sizeof(message), "已加载 %d 个资源，%zu 个来源读取失败，保留这些来源的已有条目",
+                     count, failures);
         } else {
-            snprintf(message, sizeof(message), "已加载 %zu 个资源", games.count);
+            snprintf(message, sizeof(message), "已加载 %d 个资源", count);
         }
     }
+    free(games.items);
     ng_app_scan_mark_finished(failures == 0, message);
     ng_log_info("%s", message);
     for (int i = 0; i < source_count; i++) ng_source_release(sources[i]);

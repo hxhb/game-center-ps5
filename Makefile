@@ -37,7 +37,7 @@ nasgames:
 	@$(RUN) $(MAKE) -C apps/nasgames
 
 deploy-nasgames: nasgames
-	@bash scripts/deploy.sh apps/nasgames/nasgames.elf
+	@bash scripts/deploy.sh apps/nasgames/game-center.elf
 	@printf 'Waiting for Game Center on http://%s:%s ...\n' "$${PS5_HOST}" "$(NASGAMES_PORT)"
 	@for i in $$(seq 1 20); do \
 		if curl -fsS --max-time 2 "http://$${PS5_HOST}:$(NASGAMES_PORT)/api/health" >/dev/null; then \
@@ -57,10 +57,10 @@ release-nasgames-clean: nasgames
 	@bash scripts/release-ps5.sh
 
 pm-upload-nasgames: nasgames
-	@bash scripts/pm-upload.sh apps/nasgames/nasgames.elf
+	@bash scripts/pm-upload.sh apps/nasgames/game-center.elf
 
 pm-autoload-nasgames: nasgames
-	@bash scripts/pm-upload.sh apps/nasgames/nasgames.elf --autoload
+	@bash scripts/pm-upload.sh apps/nasgames/game-center.elf --autoload
 
 nasgames-health:
 	@curl -fsS --max-time 4 "http://$${PS5_HOST}:$(NASGAMES_PORT)/api/health" && printf '\n'

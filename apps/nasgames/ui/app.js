@@ -17,7 +17,6 @@
     settingsButton: $("settingsButton"),
     gameCount: $("gameCount"),
     sourceSummary: $("sourceSummary"),
-    libraryStats: $("libraryStats"),
     noticeStrip: $("noticeStrip"),
     library: $("library"),
     scanStatus: $("scanStatus"),
@@ -46,6 +45,7 @@
     detailTechNote: $("detailTechNote"),
     transferShell: $("transferShell"),
     transferButton: $("transferButton"),
+    transferBackdrop: $("transferBackdrop"),
     transferPanel: $("transferPanel"),
     transferClose: $("transferClose"),
     transferBadge: $("transferBadge"),
@@ -172,7 +172,6 @@
     transferDismissedFor: "",
     lastJobKey: "",
     transferAutoHideTimer: 0,
-    transferFollowupTimer: 0,
     cancelBusy: false,
     launchBusy: false,
     launchScreenActive: false,
@@ -182,7 +181,7 @@
     statusTimer: 0,
     logTimer: 0,
     logBusy: false,
-    refreshBusy: false,
+    refreshPromise: null,
     refreshFailed: false,
     loadToken: 0,
     editor: null,
@@ -204,6 +203,7 @@
     preloadedArt: new Set(),
     focusCache: null,
     focusReturn: Object.create(null),
+    inputMode: (window.matchMedia && window.matchMedia("(pointer: coarse), (max-width: 720px)").matches) ? "pointer" : "nav",
   };
 
   const FORMAT_LABELS = {
@@ -326,12 +326,12 @@
         disabled: game.baseInstalled === false,
       };
     }
-    if (game.installStatus === "unknown" || game.installKnown === false) {
-      return { label: "版本/标识未知", tone: "warn", disabled: false };
-    }
     if ((game.pkgKind === "update" || game.pkgKind === "dlc") &&
         (game.installStatus === "needs-base" || !game.baseInstalled)) {
       return { label: "需先安装基础包", tone: "warn", disabled: true };
+    }
+    if (game.installStatus === "unknown" || game.installKnown === false) {
+      return { label: "版本/标识未知", tone: "warn", disabled: false };
     }
     return { label: "可安装", tone: "", disabled: false };
   }
@@ -345,22 +345,6 @@
       numeric: true,
       sensitivity: "base",
     });
-  }
-
-  function createLibraryStat(label, value, tone) {
-    const stat = element("span", `library-stat ${tone || ""}`.trim());
-    stat.appendChild(element("strong", "", value));
-    stat.appendChild(document.createTextNode(label));
-    return stat;
-  }
-
-  function renderLibraryStats(groups) {
-    ui.libraryStats.replaceChildren();
-    if (!groups.length) return;
-    const installed = groups.filter((group) => group.installed).length;
-    ui.libraryStats.appendChild(createLibraryStat("已安装", installed, "good"));
-    ui.libraryStats.appendChild(createLibraryStat(
-      "未安装", groups.length - installed, installed ? "" : "accent"));
   }
 
   function renderFilterCounts(groups) {
@@ -395,6 +379,15 @@
       const active = option.dataset.format === app.format;
       option.classList.toggle("is-active", active);
       option.setAttribute("aria-checked", active ? "true" : "false");
+    }
+  }
+
+  function setLibraryFilter(value) {
+    app.filter = value;
+    for (const button of ui.filters.querySelectorAll("[data-filter]")) {
+      const active = button.dataset.filter === value;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
     }
   }
 
@@ -500,9 +493,8 @@
   }
 
   function packageRank(game) {
-    if (game.type === "folder" && game.packing === "plain") return 0;
+    if (game.type === "folder") return game.packing === "plain" ? 0 : 2;
     if (game.pkgKind === "base") return 1;
-    if (game.type === "folder") return 2;
     if (game.pkgKind === "unknown") return 5;
     return 10;
   }
@@ -550,6 +542,7 @@
       const baseGames = group.games.filter((game) => game.pkgKind === "base");
       const baseInstalled = baseGames.some((game) => game.installed) ||
         group.games.some((game) => game.baseInstalled);
+      const homebrewCopy = group.games.some((game) => game.homebrewCopy);
       groups.push({
         id: primary.id,
         key: group.key,
@@ -568,16 +561,15 @@
         pkgKind: primary.pkgKind,
         packing: primary.packing,
         size: primary.size,
-        installed: baseInstalled,
+        installed: baseInstalled || homebrewCopy,
         baseInstalled,
+        homebrewCopy,
         launchable: group.games.some((game) => !!game.launchable),
         primaryIsContent: primary.pkgKind === "update" || primary.pkgKind === "dlc",
         hasBaseResource: group.games.some((game) =>
           game.type === "folder" || game.pkgKind === "base"),
         hasPkg: group.games.some((game) => game.type === "pkg"),
         hasFolder: group.games.some((game) => game.type === "folder"),
-        patchCount: contentPackages.filter((game) => game.pkgKind === "update").length,
-        dlcCount: contentPackages.filter((game) => game.pkgKind === "dlc").length,
         pendingPatches: contentPackages.filter((game) =>
           game.pkgKind === "update" && !game.installed).length,
         pendingDlc: contentPackages.filter((game) =>
@@ -611,43 +603,6 @@
     if (size > 0 || (measured && measured.status === "known")) return { size, status: "known" };
     if (measured && measured.status === "error") return { size: 0, status: "error" };
     return { size: 0, status: "loading" };
-  }
-
-  function detailFormatInfo(game, group) {
-    if (game.type === "pkg") {
-      const name = game.pkgKind === "update"
-        ? "PKG 补丁包"
-        : game.pkgKind === "dlc" ? "PKG DLC 内容包" : "PKG 安装包";
-      return {
-        kind: "package",
-        name,
-        token: "系统安装器",
-        detail: [group.hasFolder ? "另有文件夹资源" : ""]
-          .filter(Boolean).join(" · "),
-        tone: "format-pkg",
-      };
-    }
-    const packing = game.packing === "zstd" ? "ZSTD" :
-      game.packing === "lz4" ? "LZ4" : "未压缩";
-    return {
-      kind: "folder",
-      name: "文件夹游戏",
-      token: packing,
-      detail: [game.packing !== "plain" ? "压缩文件夹" : "原始文件夹",
-        group.hasPkg ? "另有 PKG 资源" : ""]
-        .filter(Boolean).join(" · "),
-      tone: "format-folder",
-    };
-  }
-
-  function detailFormatIcon(kind) {
-    const paths = kind === "package"
-      ? '<path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"></path>' +
-        '<path d="M12 22V12"></path>' +
-        '<path d="m3.3 7 7.7 4.4a2 2 0 0 0 2 0L20.7 7"></path>' +
-        '<path d="m7.5 4.27 9 5.15"></path>'
-      : '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path>';
-    return `<svg viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
   }
 
   function requestGameSize(group, game) {
@@ -775,78 +730,45 @@
     return cover;
   }
 
-  function createGameCard(game, index) {
-    const card = element("button", game.installed ? "game-card is-installed" : "game-card");
+  function resourceFormat(game, compact = false) {
+    if (game.type === "pkg") {
+      if (game.pkgKind === "update") return "PKG 补丁";
+      if (game.pkgKind === "dlc") return "PKG DLC";
+      return "PKG";
+    }
+    if (!game.packing || game.packing === "plain") return "文件夹";
+    const packing = game.packing.toUpperCase();
+    return compact ? packing : `${packing} 文件夹`;
+  }
+
+  function createGameCard(game) {
+    const card = element("button", "game-card");
     card.type = "button";
     card.dataset.gameId = game.id;
-    card.style.setProperty("--card-index", String(Math.min(Number(index) || 0, 9)));
-    card.setAttribute("aria-label",
-      `${game.title || game.titleId || "未命名游戏"}，${game.installed ? "基础游戏已安装" : "基础游戏未安装"}`);
-
-    const cover = createCover(game, "game-cover");
-    const bottom = element("div", "card-bottom");
-    const formats = element("div", "card-format-row");
-    formats.appendChild(element("span",
-      `card-format-badge ${game.type === "pkg" ? "pkg" : "folder"}`,
-      game.type === "pkg" ? "PKG" : "FOLDER"));
-    if (game.packing && game.packing !== "plain") {
-      formats.appendChild(element("span", "card-format-badge packing",
-        game.packing.toUpperCase()));
-    }
-    if (game.patchCount || game.dlcCount) {
-      if (game.patchCount) {
-        formats.appendChild(element("span",
-          `card-format-badge count ${game.pendingPatches ? "attention" : ""}`.trim(),
-          `${game.patchCount} 补丁`));
-      }
-      if (game.dlcCount) {
-        formats.appendChild(element("span",
-          `card-format-badge count ${game.pendingDlc ? "attention" : ""}`.trim(),
-          `${game.dlcCount} DLC`));
-      }
-    }
-    bottom.appendChild(formats);
-    const installState = element("span",
-      `card-install-state ${game.installed ? "installed" : "available"}`,
-      game.installed ? "已安装" : "未安装");
-    if (game.pendingPatches || game.pendingDlc || game.incompleteContent) {
-      installState.classList.add("has-pending");
-      installState.title = [
-        game.pendingPatches ? `${game.pendingPatches} 个补丁未安装` : "",
-        game.pendingDlc ? `${game.pendingDlc} 个 DLC 未安装` : "",
-        game.incompleteContent ? `${game.incompleteContent} 个内容载荷不完整` : "",
-      ].filter(Boolean).join("，");
-    }
-    bottom.appendChild(installState);
-    cover.appendChild(bottom);
-    card.appendChild(cover);
+    const status = game.baseInstalled ? "已安装" : game.homebrewCopy ? "本机副本" : "未安装";
+    card.setAttribute("aria-label", `${game.title}，${status}`);
+    card.appendChild(createCover(game, "game-cover"));
 
     const copy = element("div", "card-copy");
-    copy.appendChild(element("h3", "", game.title || game.titleId || "未命名游戏"));
-    const detail = [game.titleId, game.version].filter(Boolean).join(" · ");
-    copy.appendChild(element("p", "", detail || (game.installed ? "已在 PS5 上安装" : "可安装")));
+    copy.appendChild(element("h3", "", game.title));
+    const detail = [resourceFormat(game.primary, true),
+      game.homebrewCopy && !game.baseInstalled ? "本机副本" : game.titleId]
+      .filter(Boolean).join(" · ");
+    copy.appendChild(element("p", "", detail));
     card.appendChild(copy);
     card.addEventListener("click", () => openDetail(game.id));
     return card;
   }
 
-  function appendLibraryGroup(fragment, title, state, games, description) {
+  function appendLibraryGroup(fragment, title, games) {
     if (!games.length) return;
-    const group = element("section", `library-group ${state}`);
+    const group = element("section", "library-group");
     const head = element("div", "library-group-head");
-    const label = element("div", "library-group-label");
-    label.appendChild(element("span", "library-group-dot"));
-    const copy = element("span", "library-group-copy");
-    copy.appendChild(element("strong", "", title));
-    copy.appendChild(element("small", "", description));
-    label.appendChild(copy);
-    head.appendChild(label);
+    head.appendChild(element("h2", "", title));
     head.appendChild(element("span", "library-group-count", `${games.length} 款`));
     group.appendChild(head);
     const grid = element("div", "library-group-grid");
-    for (let index = 0; index < games.length; index++) {
-      grid.appendChild(createGameCard(games[index], index));
-    }
+    for (const game of games) grid.appendChild(createGameCard(game));
     group.appendChild(grid);
     fragment.appendChild(group);
   }
@@ -876,16 +798,15 @@
       const fragment = document.createDocumentFragment();
       const installed = games.filter((game) => game.installed).sort(compareGames);
       const notInstalled = games.filter((game) => !game.installed).sort(compareGames);
-      appendLibraryGroup(fragment, "已安装", "installed", installed,
-        "已注册到 PS5");
-      appendLibraryGroup(fragment, "未安装", "not-installed", notInstalled,
-        "来自 NAS，可安装");
+      appendLibraryGroup(fragment, "已安装", installed);
+      appendLibraryGroup(fragment, "未安装", notInstalled);
       ui.library.appendChild(fragment);
     }
 
     if (focusedGameId) {
-      const next = ui.library.querySelector(`[data-game-id="${CSS.escape(focusedGameId)}"]`);
-      if (next) next.focus({ preventScroll: true });
+      const next = ui.library.querySelector(`[data-game-id="${CSS.escape(focusedGameId)}"]`) ||
+        ui.filters.querySelector("[data-filter].is-active");
+      next?.focus({ preventScroll: true });
     }
     invalidateFocusCache();
   }
@@ -899,7 +820,7 @@
       container.appendChild(copy);
       const button = element("button", "primary-button", "添加第一个连接");
       button.type = "button";
-      button.addEventListener("click", openSettings);
+      button.addEventListener("click", () => openSettings("connections"));
       container.appendChild(button);
       return container;
     }
@@ -916,7 +837,7 @@
       scan.addEventListener("click", requestScan);
       const settings = element("button", "secondary-button", "检查连接");
       settings.type = "button";
-      settings.addEventListener("click", openSettings);
+      settings.addEventListener("click", () => openSettings("connections"));
       row.appendChild(scan);
       row.appendChild(settings);
       container.appendChild(row);
@@ -927,12 +848,9 @@
     const button = element("button", "secondary-button", "清空筛选");
     button.type = "button";
     button.addEventListener("click", () => {
-      app.filter = "all";
+      setLibraryFilter("all");
       app.query = "";
       ui.search.value = "";
-      for (const filter of ui.filters.querySelectorAll("[data-filter]")) {
-        filter.classList.toggle("is-active", filter.dataset.filter === "all");
-      }
       setFormat("all");
     });
     container.appendChild(button);
@@ -961,9 +879,7 @@
 
     const groups = gameGroups();
     const online = sources.filter((source) => source.status === "online").length;
-    const installed = groups.filter((game) => game.installed).length;
-    setText(ui.gameCount, `${pluralizeGames(groups.length)} · 已安装 ${installed}`);
-    renderLibraryStats(groups);
+    setText(ui.gameCount, pluralizeGames(groups.length));
     renderFilterCounts(groups);
     setText(ui.sourceSummary, sources.length
       ? `${sources.length} 个连接 · ${online} 在线`
@@ -1013,6 +929,7 @@
   function setTransferOpen(open) {
     if (open && ui.transferPanel.hidden) rememberFocus("transfer");
     ui.transferPanel.hidden = !open;
+    if (ui.transferBackdrop) ui.transferBackdrop.hidden = !open;
     ui.transferButton.classList.toggle("is-open", open);
     ui.transferButton.setAttribute("aria-expanded", open ? "true" : "false");
     invalidateFocusCache();
@@ -1114,31 +1031,6 @@
     }, 8000);
   }
 
-  function scheduleInstallRefresh(job) {
-    window.clearTimeout(app.transferFollowupTimer);
-    const finishedAt = Number(job && job.finishedAt) || 0;
-    const startRevision = Number(app.state && app.state.catalogRevision) || 0;
-    let attempts = 0;
-    const refresh = async () => {
-      attempts++;
-      await refreshState(true);
-      const scan = app.state && app.state.scan ? app.state.scan : {};
-      const revision = Number(app.state && app.state.catalogRevision) || 0;
-      const scanned = !scan.busy &&
-        (!finishedAt || Number(scan.finishedAt) >= finishedAt);
-      if ((scanned && revision !== startRevision) || attempts >= 30) {
-        if (attempts < 30) {
-          app.librarySignature = "";
-          renderLibrary(true);
-          showToast("游戏库已刷新", "success");
-        }
-        return;
-      }
-      app.transferFollowupTimer = window.setTimeout(refresh, 350);
-    };
-    app.transferFollowupTimer = window.setTimeout(refresh, 300);
-  }
-
   function renderJob() {
     if (!app.state) return;
     const job = currentJob();
@@ -1202,12 +1094,9 @@
       failed ? (job.stage || "安装失败") :
       canceled ? (job.stage || "已取消") :
       done ? (job.stage || "安装完成") : "空闲");
-    const refreshing = done && app.state.scan && app.state.scan.busy;
-    setText(ui.transferMessage, refreshing && job.message
-      ? `${job.message} · 正在刷新游戏库…`
-      : (job.message || (queue.length
-        ? `仍有 ${queue.length} 个任务等待安装`
-        : "当前没有传输任务")));
+    setText(ui.transferMessage, job.message || (queue.length
+      ? `仍有 ${queue.length} 个任务等待安装`
+      : "当前没有传输任务"));
     ui.transferStateDot.className = "transfer-state-dot " + (
       running ? "running" : failed ? "error" :
       canceled ? "canceled" : done ? "done" : "idle");
@@ -1279,7 +1168,6 @@
         if (done) {
           showToast(`${title}：${message}`, "success");
           scheduleTransferAutoHide(key);
-          scheduleInstallRefresh(job);
         } else if (failed) {
           showToast(`${title}：${message}`, "error");
         } else {
@@ -1370,36 +1258,10 @@
     const hasWideArt = !!(group.pic0 || group.pic1);
     ui.detailArt.classList.toggle("has-wide-art", hasWideArt);
     ui.detailArt.classList.toggle("icon-only-art", !hasWideArt && !!group.icon);
-    ui.detailCover.replaceChildren();
-    const cover = createCover(group, "detail-cover-inner");
-    cover.className = "";
-    cover.style.width = "100%";
-    cover.style.height = "100%";
-    cover.style.position = "relative";
-    cover.style.overflow = "hidden";
-    ui.detailCover.appendChild(cover);
-
-    const format = detailFormatInfo(game, group);
-    ui.detailFormat.className = `detail-format-line ${format.tone}`;
-    const formatIcon = element("span", "detail-format-icon");
-    formatIcon.innerHTML = detailFormatIcon(format.kind);
-    ui.detailFormat.replaceChildren(formatIcon);
-    const formatCopy = element("span", "detail-format-copy");
-    const formatHead = element("span", "detail-format-head");
-    formatHead.appendChild(element("strong", "", format.name));
-    const tokenTone = format.kind === "package"
-      ? "system"
-      : game.packing === "plain" ? "plain" : "packing";
-    formatHead.appendChild(element("span",
-      `detail-format-token ${tokenTone}`,
-      format.token));
-    formatCopy.appendChild(formatHead);
-    formatCopy.appendChild(element("small", "",
-      [format.detail, group.sourceName ? `来自 ${group.sourceName}` : ""]
-        .filter(Boolean).join(" · ")));
-    ui.detailFormat.appendChild(formatCopy);
+    ui.detailCover.replaceChildren(createCover(group, "detail-cover-inner"));
 
     setText(ui.detailTitle, group.title || group.titleId || "未命名游戏");
+    setText(ui.detailFormat, [resourceFormat(game), group.sourceName].filter(Boolean).join(" · "));
     setText(ui.detailSubtitle, [
       group.titleId || "无 Title ID",
       group.version ? `版本 ${group.version}` : "",
@@ -1408,18 +1270,16 @@
     ui.detailPath.title = game.path || "/";
 
     const compressed = game.type === "folder" && game.packing !== "plain";
-    const installed = !!group.installed;
-    const launchable = !!group.launchable;
-    setText(ui.detailActionTitle,
-      launchable ? "启动与内容" : installed ? "游戏内容" : "安装与内容");
-    ui.detailInstallStatus.className = "detail-install-status " + (
-      installed ? "good" :
-      group.primaryIsContent || group.baseInstalled === false ? "warn" :
-      compressed && game.homebrewCopy ? "muted" : "");
-    setText(ui.detailInstallStatus,
-      installed ? "已安装" :
-      group.primaryIsContent ? (group.baseInstalled ? "内容包" : "需基础游戏") :
-      compressed && game.homebrewCopy ? "本机已有" : "可安装");
+    const registrationOnly = game.type === "folder" && !compressed && game.libraryCopy;
+    const baseInstalled = group.baseInstalled;
+    const copied = compressed && game.homebrewCopy;
+    const launchable = group.launchable;
+    const needsBase = group.primaryIsContent && !baseInstalled;
+    setText(ui.detailActionTitle, baseInstalled || copied ? "游戏内容" : "安装与内容");
+    ui.detailInstallStatus.className = `detail-install-status ${
+      baseInstalled || group.homebrewCopy ? "good" : needsBase ? "warn" : ""}`;
+    setText(ui.detailInstallStatus, baseInstalled ? "已安装" :
+      group.homebrewCopy ? "本机副本" : needsBase ? "需基础游戏" : "可安装");
 
     ui.detailTechNote.hidden = true;
     setText(ui.detailTechNote, "");
@@ -1430,56 +1290,41 @@
     setText(ui.launchButtonText, app.launchBusy ? "正在启动…" : "启动游戏");
     ui.launchButton.dataset.defaultLabel = "启动游戏";
     ui.installButton.disabled = false;
-    ui.installButton.hidden = installed;
+    ui.installButton.hidden = baseInstalled || copied;
 
     if (group.primaryIsContent) {
       ui.installButton.hidden = true;
       ui.installButton.disabled = true;
-      setText(ui.detailHint, group.baseInstalled
-        ? "NAS 上只有该游戏的内容包。请在下方选择要安装的补丁或 DLC；系统安装器会通过本地 HTTP 流读取 PKG。"
-        : "NAS 上只有该游戏的内容包，且系统尚未检测到基础游戏。请先安装基础游戏，再从下方列表选择补丁或 DLC。");
+      setText(ui.detailHint, needsBase
+        ? "安装系统基础游戏后，即可管理下方的补丁和 DLC。"
+        : "在下方选择要安装的补丁或 DLC。");
     } else if (compressed) {
-      setText(ui.installButton, game.homebrewCopy ? "本机已有副本" : "安装到 PS5");
-      setText(ui.detailHint,
-        installed
-          ? "基础游戏已安装，无需重复安装。"
-          : `${game.packing.toUpperCase()} 压缩文件夹将安装到 PS5 本机，不会注册到主界面。`);
-      ui.detailTechNote.hidden = installed;
-      setText(ui.detailTechNote,
-        `说明：内容会安装到 /data/homebrew/${group.titleId || "<Title ID>"}；如需从主界面启动，可使用 Kraken Mount 扫描挂载。`);
+      setText(ui.installButton, "安装到 PS5");
+      setText(ui.detailHint, copied
+        ? "本机副本已就绪，可使用 Kraken Mount 挂载。"
+        : "复制压缩文件夹到本机，完成后可使用 Kraken Mount 挂载。");
+      ui.detailTechNote.hidden = baseInstalled;
+      setText(ui.detailTechNote, `/data/homebrew/${group.titleId || "<Title ID>"}`);
     } else if (game.type === "folder") {
       setText(ui.installButton, game.libraryCopy ? "重新注册到主界面" : "安装到 PS5");
-      setText(ui.detailHint, installed
-        ? "基础游戏已安装，无需重复安装；补丁和 DLC 可在下方单独管理。"
-        : `当前未检测到基础游戏。游戏会安装到 /data/nasgames/library/${group.titleId || "<Title ID>"} 并注册到主界面；补丁和 DLC 可在下方单独选择安装。`);
+      setText(ui.detailHint, game.libraryCopy
+        ? "已复制到本机，可使用现有文件注册到 PS5 主界面。"
+        : "复制到本机并注册到 PS5 主界面。");
     } else {
       const mainInfo = installStatusInfo(game);
-      setText(ui.installButton, mainInfo.disabled ? mainInfo.label :
-        (game.pkgKind === "update" ? "安装补丁到 PS5" :
-          game.pkgKind === "dlc" ? "安装 DLC 到 PS5" : "安装到 PS5"));
+      setText(ui.installButton, mainInfo.disabled ? mainInfo.label : "安装到 PS5");
       ui.installButton.disabled = mainInfo.disabled;
-      const updateHint = game.pkgKind === "update"
-        ? "当前卡片主资源是补丁包。"
-        : game.pkgKind === "dlc"
-          ? "当前卡片主资源是 DLC。"
-          : "";
-      setText(ui.detailHint, [installed ? "基础游戏已安装，无需重复安装。" : "", updateHint,
-        "同一游戏的补丁和 DLC 已合并在下方列表，系统安装器会通过本地 HTTP 流读取 NAS 上的 PKG。"]
-        .filter(Boolean).join(" "));
+      setText(ui.detailHint, "系统安装器会从游戏来源读取 PKG。");
     }
-    if (installed && launchable) {
-      setText(ui.detailHint,
-        "基础游戏已安装，可直接启动；启动后会退出当前网页。补丁和 DLC 可在下方单独管理。");
-    } else if (installed) {
-      setText(ui.detailHint,
-        "系统已确认基础游戏安装，但当前记录缺少可启动的 Title ID。");
+    if (baseInstalled && !launchable) {
+      setText(ui.detailHint, "缺少有效的 Title ID，请从 PS5 主界面启动。");
     }
-    ui.detailPanelHead.hidden = installed;
-    ui.detailHint.hidden = installed;
-    ui.detailActionPanel.classList.toggle("is-installed", installed);
+    ui.detailPanelHead.hidden = launchable;
+    ui.detailHint.hidden = launchable;
+    ui.detailActionPanel.classList.toggle("is-installed", launchable);
     ui.installButton.dataset.defaultLabel = ui.installButton.textContent;
     app.detailSpaceKey = "";
-    requestGameSize(group, game);
+    if (!ui.installButton.hidden && !registrationOnly) requestGameSize(group, game);
     renderPackageList(group);
     refreshDetailSpace(group, game, sizeInfo);
     invalidateFocusCache();
@@ -1503,16 +1348,15 @@
 
     const focused = document.activeElement;
     const registrationOnly = game.type === "folder" && game.packing === "plain" && game.libraryCopy;
-    const alreadyCopied = game.type === "folder" && game.packing !== "plain" && game.homebrewCopy;
-    const installed = !!group.installed;
     let insufficient = false;
-    if (installed) {
+    if (ui.installButton.hidden || registrationOnly) {
       ui.detailStorage.hidden = true;
     } else {
-      insufficient = renderDetailStorage(game, sizeInfo, registrationOnly);
+      insufficient = renderDetailStorage(game, sizeInfo);
     }
-    const loading = game.type === "folder" && sizeInfo.status === "loading" && !registrationOnly;
-    const disabled = ui.installButton.hidden || alreadyCopied || insufficient || loading ||
+    const loading = !ui.installButton.hidden && game.type === "folder" &&
+      sizeInfo.status === "loading" && !registrationOnly;
+    const disabled = ui.installButton.hidden || insufficient || loading ||
       (game.type === "pkg" && installStatusInfo(game).disabled);
     if (ui.installButton.disabled !== disabled) ui.installButton.disabled = disabled;
     setText(ui.installButton, insufficient ? "可用空间不足" : loading ? "正在统计大小" :
@@ -1535,7 +1379,7 @@
         topLayer() === ui.detailPanel) focusDetailAction();
   }
 
-  function renderDetailStorage(game, sizeInfo, registrationOnly) {
+  function renderDetailStorage(game, sizeInfo) {
     const storage = app.state && app.state.storage;
     const key = game.type === "pkg"
       ? "system"
@@ -1546,14 +1390,14 @@
     const free = Number(info.free) || 0;
     const total = Number(info.total) || 0;
     const required = Number(sizeInfo.size) || 0;
-    const insufficient = !registrationOnly && required > 0 && required > free;
+    const insufficient = required > 0 && required > free;
     const label = game.type === "pkg"
       ? "PS5 系统盘"
       : game.packing !== "plain" ? "本机应用目录" : "Game Center 本地库";
     const sizeText = sizeInfo.status === "known" || required > 0
       ? formatBytes(required)
       : sizeInfo.status === "error" ? "统计失败" : "统计中…";
-    const remainingText = registrationOnly ? formatBytes(free) : insufficient
+    const remainingText = insufficient
       ? formatBytes(required - free)
       : required > 0 ? formatBytes(Math.max(0, free - required)) : "—";
 
@@ -1579,9 +1423,7 @@
     ui.detailStorage.appendChild(grid);
 
     let note;
-    if (registrationOnly) {
-      note = "使用已经复制的本地文件注册游戏。";
-    } else if (sizeInfo.status === "error") {
+    if (sizeInfo.status === "error") {
       note = "无法读取源文件大小，安装时服务端会再次检查。";
     } else if (sizeInfo.status !== "known" && required === 0) {
       note = "正在统计源文件大小，完成后会自动更新空间判断。";
@@ -1598,7 +1440,7 @@
   }
 
   function focusDetailAction() {
-    const packageButton = ui.detailPackageList.querySelector("button:not([disabled])");
+    const packageButton = ui.detailPackageList.querySelector("button:not([disabled]):not([hidden])");
     const target = !ui.launchButton.hidden && !ui.launchButton.disabled
       ? ui.launchButton
       : !ui.installButton.hidden && !ui.installButton.disabled
@@ -1632,9 +1474,14 @@
     if (!ui.settingsPanel.hidden) renderSettingsOverview();
   }
 
-  async function refreshState(silent) {
-    if (app.refreshBusy) return;
-    app.refreshBusy = true;
+  function refreshState() {
+    if (!app.refreshPromise) {
+      app.refreshPromise = loadState().finally(() => { app.refreshPromise = null; });
+    }
+    return app.refreshPromise;
+  }
+
+  async function loadState() {
     try {
       const canIncremental = !!(app.state && Array.isArray(app.state.games) &&
         app.state.server && app.state.server.instance &&
@@ -1700,10 +1547,7 @@
       render();
     } catch (error) {
       app.refreshFailed = true;
-      if (!silent) showToast(`无法读取状态：${error.message}`, "error");
       renderHeaderState();
-    } finally {
-      app.refreshBusy = false;
     }
   }
 
@@ -1716,15 +1560,12 @@
 
   function scheduleStatusPoll(delay) {
     window.clearTimeout(app.statusTimer);
-    const nextInterval = () => {
-      if (document.hidden && !needsFastRefresh()) return 10000;
-      return needsFastRefresh() ? 900 : 2200;
-    };
+    const interval = needsFastRefresh() ? 750 : document.hidden ? 10000 : 2200;
     app.statusTimer = window.setTimeout(async () => {
       app.statusTimer = 0;
-      await refreshState(true);
-      scheduleStatusPoll(nextInterval());
-    }, delay === undefined ? nextInterval() : delay);
+      await refreshState();
+      if (!app.statusTimer) scheduleStatusPoll();
+    }, delay ?? interval);
   }
 
   async function requestScan() {
@@ -1748,6 +1589,17 @@
     app.focusCache = null;
   }
 
+  function setInputMode(mode) {
+    if (app.inputMode === mode && document.documentElement.dataset.inputMode === mode) return;
+    app.inputMode = mode;
+    document.documentElement.dataset.inputMode = mode;
+    if (mode === "pointer") {
+      for (const node of document.querySelectorAll(".gamepad-focus")) {
+        node.classList.remove("gamepad-focus");
+      }
+    }
+  }
+
   function rememberFocus(layer) {
     const active = document.activeElement;
     app.focusReturn[layer] = active && active !== document.body ? active : null;
@@ -1757,6 +1609,10 @@
     const target = app.focusReturn[layer];
     app.focusReturn[layer] = null;
     window.setTimeout(() => {
+      if (app.inputMode === "pointer") {
+        invalidateFocusCache();
+        return;
+      }
       const scope = topLayer();
       const gameId = target && target.dataset.gameId;
       const card = gameId && scope.querySelector(`[data-game-id="${CSS.escape(gameId)}"]`);
@@ -1893,7 +1749,7 @@
       app.transferDismissedFor = "";
       closeDetail();
       showToast(started);
-      scheduleStatusPoll(300);
+      scheduleStatusPoll(0);
     });
   }
 
@@ -2016,7 +1872,8 @@
         app.transferHistoryKey = "";
         app.lastJobKey = "";
         app.transferDismissedFor = "";
-        await refreshState(true);
+        await app.refreshPromise;
+        await refreshState();
         showToast("传输记录已清除", "success");
         window.setTimeout(() => {
           if (!ui.transferPanel.hidden) {
@@ -2029,7 +1886,7 @@
     );
   }
 
-  async function openSettings() {
+  async function openSettings(tab = "overview") {
     rememberFocus("settings");
     if (!ui.detailPanel.hidden) closeDetail(false);
     setTransferOpen(false);
@@ -2039,7 +1896,7 @@
       fillSettings();
       ui.settingsPanel.hidden = false;
       invalidateFocusCache();
-      switchSettingsTab("overview");
+      switchSettingsTab(tab);
       window.setTimeout(() => {
         const active = ui.settingsNav.querySelector(".settings-nav-item.is-active");
         (active || ui.settingsClose).focus({ preventScroll: true });
@@ -2116,7 +1973,7 @@
 
     const pendingGroups = groups.filter((group) =>
       group.incompleteContent ||
-      (group.installed && (group.pendingPatches || group.pendingDlc)));
+      (group.baseInstalled && (group.pendingPatches || group.pendingDlc)));
     const attention = pendingGroups.length + failed.length;
     setText(ui.settingsNavConnections, `${sources.length} 个来源`);
     setText(ui.connectionsToolbarCount, `${sources.length} 个来源`);
@@ -2135,19 +1992,19 @@
     ui.settingsAttentionList.hidden = attention === 0;
     if (attention) {
       const head = element("div", "settings-attention-list-head");
-      head.appendChild(element("strong", "", "具体项目"));
+      head.appendChild(element("strong", "", "需要关注"));
       head.appendChild(element("span", "", `${attention} 项`));
       ui.settingsAttentionList.appendChild(head);
       for (const group of pendingGroups.slice(0, 6)) {
         const reasons = [];
-        if (group.installed && group.pendingPatches) {
+        if (group.baseInstalled && group.pendingPatches) {
           reasons.push(`${group.pendingPatches} 个补丁可安装`);
         }
-        if (group.installed && group.pendingDlc) {
+        if (group.baseInstalled && group.pendingDlc) {
           reasons.push(`${group.pendingDlc} 个 DLC 可安装`);
         }
         if (group.incompleteContent) reasons.push(`${group.incompleteContent} 个载荷不完整`);
-        if (!group.installed && (group.pendingPatches || group.pendingDlc)) {
+        if (!group.baseInstalled && (group.pendingPatches || group.pendingDlc)) {
           reasons.push("基础游戏尚未安装");
         }
         const row = element("div", "settings-attention-item");
@@ -2565,7 +2422,13 @@
     setTransferOpen(false);
     ui.editorPanel.hidden = false;
     invalidateFocusCache();
-    window.setTimeout(() => ui.editorName.focus({ preventScroll: true }), 20);
+    if (app.inputMode === "nav") {
+      window.setTimeout(() => {
+        if (app.inputMode === "nav" && topLayer() === ui.editorPanel) {
+          ui.editorName.focus({ preventScroll: true });
+        }
+      }, 20);
+    }
   }
 
   function closeEditor() {
@@ -2909,7 +2772,13 @@
       }
       const directoryCount = entries.filter((entry) => entry.isDir).length;
       setText(ui.browserHint, `${app.browser.path} · ${directoryCount} 个子目录 · ${entries.length} 个项目`);
-      window.setTimeout(() => ui.browserList.querySelector("button")?.focus({ preventScroll: true }), 20);
+      if (app.inputMode === "nav") {
+        window.setTimeout(() => {
+          if (token === app.browser.token && app.inputMode === "nav" && topLayer() === ui.browserPanel) {
+            ui.browserList.querySelector("button")?.focus({ preventScroll: true });
+          }
+        }, 20);
+      }
     } catch (error) {
       if (token !== app.browser.token) return;
       const failed = element("div", "browser-empty error");
@@ -3067,7 +2936,7 @@
       tab === "logs"
         ? "运行日志会自动刷新，仅用于查看诊断信息。"
         : tab === "overview"
-          ? "选择左侧分类以管理连接、全局行为或运行日志。"
+          ? ""
           : "修改后保存，游戏库会自动刷新。");
   }
 
@@ -3078,7 +2947,7 @@
     for (const button of ui.settingsNav.querySelectorAll("[data-settings-tab]")) {
       const active = button.dataset.settingsTab === tab;
       button.classList.toggle("is-active", active);
-      button.setAttribute("aria-selected", active ? "true" : "false");
+      button.setAttribute("aria-pressed", String(active));
     }
     for (const page of ui.settingsPanel.querySelectorAll("[data-settings-page]")) {
       page.classList.toggle("is-active", page.dataset.settingsPage === tab);
@@ -3241,6 +3110,9 @@
 
   document.addEventListener("keydown", (event) => {
     if (event.defaultPrevented) return;
+    if (["Tab", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Enter", " ", "Escape"].includes(event.key)) {
+      setInputMode("nav");
+    }
     if ((event.key === "Enter" || event.key === " ") &&
         !isEditable(event.target)) {
       event.preventDefault();
@@ -3278,17 +3150,27 @@
     for (const node of document.querySelectorAll(".gamepad-focus")) {
       if (node !== event.target) node.classList.remove("gamepad-focus");
     }
-    if (event.target && event.target.matches &&
+    if (app.inputMode === "nav" && event.target && event.target.matches &&
         event.target.matches("button, input, select, [tabindex='0']")) {
       event.target.classList.add("gamepad-focus");
     }
   });
 
+  document.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "touch" || event.pointerType === "mouse" || event.pointerType === "pen") {
+      setInputMode("pointer");
+    }
+  }, true);
+
+  document.addEventListener("touchstart", () => {
+    setInputMode("pointer");
+  }, { passive: true, capture: true });
+
   document.addEventListener("focusout", (event) => {
     if (event.target && event.target.classList) {
       event.target.classList.remove("gamepad-focus");
     }
-    if (topLayer() === ui.detailPanel && !app.launchBusy) {
+    if (app.inputMode === "nav" && topLayer() === ui.detailPanel && !app.launchBusy) {
       window.setTimeout(recoverDetailFocus, 0);
     }
   });
@@ -3322,10 +3204,7 @@
     const button = event.target.closest("[data-filter]");
     if (!button) return;
     setFormatMenu(false);
-    app.filter = button.dataset.filter;
-    for (const filter of ui.filters.querySelectorAll("[data-filter]")) {
-      filter.classList.toggle("is-active", filter === button);
-    }
+    setLibraryFilter(button.dataset.filter);
     renderLibrary(true);
   });
 
@@ -3351,6 +3230,7 @@
     else if (event.key === "Home") next = 0;
     else if (event.key === "End") next = options.length - 1;
     else return;
+    setInputMode("nav");
     event.preventDefault();
     event.stopPropagation();
     options[next].focus({ preventScroll: true });
@@ -3383,7 +3263,7 @@
     if (card) preloadDetailArt(findGameGroup(card.dataset.gameId));
   });
   ui.scanButton.addEventListener("click", requestScan);
-  ui.settingsButton.addEventListener("click", openSettings);
+  ui.settingsButton.addEventListener("click", () => openSettings());
   ui.transferButton.addEventListener("click", () => {
     if (ui.transferPanel.hidden) {
       setTransferOpen(true);
@@ -3522,11 +3402,6 @@
     if (event.target === ui.detailPanel) closeDetail();
   });
   ui.settingsPanel.addEventListener("click", (event) => {
-    const jump = event.target.closest("[data-settings-jump]");
-    if (jump) {
-      switchSettingsTab(jump.dataset.settingsJump, true);
-      return;
-    }
     if (event.target === ui.settingsPanel) closeSettings();
   });
   ui.editorPanel.addEventListener("click", (event) => {
@@ -3535,6 +3410,9 @@
   ui.browserPanel.addEventListener("click", (event) => {
     if (event.target === ui.browserPanel) closeBrowser();
   });
+  if (ui.transferBackdrop) {
+    ui.transferBackdrop.addEventListener("click", () => dismissTransfer());
+  }
   document.addEventListener("click", (event) => {
     if (!ui.transferPanel.hidden && !ui.transferShell.contains(event.target)) {
       dismissTransfer();
@@ -3628,12 +3506,12 @@
         const button = (index) => !!(pad.buttons[index] && pad.buttons[index].pressed);
         const axisX = pad.axes[0] || 0;
         const axisY = pad.axes[1] || 0;
-        trigger("up", button(12) || axisY < -0.62, () => navigate("up"));
-        trigger("down", button(13) || axisY > 0.62, () => navigate("down"));
-        trigger("left", button(14) || axisX < -0.62, () => navigate("left"));
-        trigger("right", button(15) || axisX > 0.62, () => navigate("right"));
-        trigger("a", button(0), activateCurrent, false);
-        trigger("b", button(1), goBack, false);
+        trigger("up", button(12) || axisY < -0.62, () => { setInputMode("nav"); navigate("up"); });
+        trigger("down", button(13) || axisY > 0.62, () => { setInputMode("nav"); navigate("down"); });
+        trigger("left", button(14) || axisX < -0.62, () => { setInputMode("nav"); navigate("left"); });
+        trigger("right", button(15) || axisX > 0.62, () => { setInputMode("nav"); navigate("right"); });
+        trigger("a", button(0), () => { setInputMode("nav"); activateCurrent(); }, false);
+        trigger("b", button(1), () => { setInputMode("nav"); goBack(); }, false);
         rafId = window.requestAnimationFrame(tick);
         return;
       }
@@ -3660,8 +3538,17 @@
   }
 
   async function boot() {
+    setInputMode(app.inputMode);
+    if (window.matchMedia) {
+      const mobileInputQuery = window.matchMedia("(pointer: coarse), (max-width: 720px)");
+      if (mobileInputQuery.addEventListener) {
+        mobileInputQuery.addEventListener("change", (event) => {
+          setInputMode(event.matches ? "pointer" : "nav");
+        });
+      }
+    }
     setupGamepad();
-    await refreshState(true);
+    await refreshState();
     if (!app.state) {
       ui.library.replaceChildren(element("div", "empty-state", "正在连接 Game Center payload..."));
     }
@@ -3673,7 +3560,7 @@
             if (app.launchScreenActive) finishLaunchScreen(false);
           }, 250);
         }
-        refreshState(true).finally(() => scheduleStatusPoll());
+        scheduleStatusPoll(0);
       }
     });
   }

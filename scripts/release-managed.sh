@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${ROOT}/scripts/env.sh"
 
-payload="${ROOT}/apps/nasgames/nasgames.elf"
+payload="${ROOT}/apps/nasgames/game-center.elf"
 version="$(awk -F '"' '/^#define NG_VERSION / {print $2}' "${ROOT}/apps/nasgames/src/common.h")"
 pm_url="${PM_URL:-http://${PS5_HOST}:8084}"
 slot="local/nasgames"
@@ -18,8 +18,8 @@ done
 
 release_dir="${ROOT}/dist/nasgames-${version}"
 mkdir -p "${release_dir}"
-install -m 0755 "${payload}" "${release_dir}/nasgames.elf"
-(cd "${release_dir}" && sha256sum nasgames.elf > SHA256SUMS && sha256sum -c SHA256SUMS)
+install -m 0755 "${payload}" "${release_dir}/game-center.elf"
+(cd "${release_dir}" && sha256sum game-center.elf > SHA256SUMS && sha256sum -c SHA256SUMS)
 printf 'Game Center %s artifacts: %s\n' "${version}" "${release_dir}"
 
 pm_request() {
@@ -28,7 +28,7 @@ pm_request() {
 
 process_pid() {
     pm_request "${pm_url}/processes_list" |
-        jq -r '.processes | map(select(.name == "nasgames.elf") | .pid) | if length <= 1 then .[0] // empty else error("multiple Game Center processes") end'
+        jq -r '.processes | map(select(.name == "game-center.elf" or .name == "nasgames.elf" or .name == "NASGames") | .pid) | if length <= 1 then .[0] // empty else error("multiple Game Center processes") end'
 }
 
 state=""
@@ -42,7 +42,7 @@ else
     configured_port="${http_port}"
 fi
 
-PM_URL="${pm_url}" bash "${ROOT}/scripts/pm-upload.sh" "${release_dir}/nasgames.elf"
+PM_URL="${pm_url}" bash "${ROOT}/scripts/pm-upload.sh" "${release_dir}/game-center.elf"
 
 if [[ -n "${pid}" ]]; then
     if curl -fsS --max-time 5 -X POST -H 'Content-Type: application/json' \

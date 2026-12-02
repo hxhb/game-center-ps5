@@ -15,6 +15,7 @@
 #endif
 
 #include "log.h"
+#include "installer.h"
 #include "json.h"
 #include "pkg_meta.h"
 #include "util.h"
@@ -231,39 +232,46 @@ addcont_metadata_matches(const char *path, const char *content_id)
     return 0;
 }
 
-static int appinst_title_state(const char *title_id);
 static int appinst_dlc_state(const char *content_id);
 
 static int
 title_app_installed(const char *title_id)
 {
-    static const char *roots[] = {
-        "/user/app/%s",
-        "/system_ex/app/%s",
-        "/mnt/ext0/user/app/%s",
-        "/mnt/ext1/user/app/%s",
+    static const struct {
+        const char *path;
+        int import_mount;
+    } roots[] = {
+        {"/user/app/%s", 0},
+        {"/system_ex/app/%s", 1},
+        {"/mnt/ext0/user/app/%s", 0},
+        {"/mnt/ext1/user/app/%s", 0},
     };
 
     int partial = 0;
+    int complete_import_mount = 0;
     for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
         char path[NG_PATH_LEN];
-        if (snprintf(path, sizeof(path), roots[i], title_id) >= (int)sizeof(path)) continue;
-        if (title_directory_complete(path) ||
-            streamed_package_complete(path, "app.pkg", "app.json", "app.pbm")) return 1;
+        if (snprintf(path, sizeof(path), roots[i].path, title_id) >= (int)sizeof(path)) continue;
+        if (title_directory_complete(path)) {
+            if (!roots[i].import_mount) return 1;
+            complete_import_mount = 1;
+        }
+        if (streamed_package_complete(path, "app.pkg", "app.json", "app.pbm")) return 1;
         if (regular_file_at(path, "app.pkg") || regular_file_at(path, "app.json") ||
             regular_file_at(path, "app.pbm")) partial = 1;
     }
-    return partial ? -1 : appinst_title_state(title_id) > 0;
+    if (partial && !complete_import_mount) return -1;
+    int registered = ng_installer_title_registered(title_id);
+    if (complete_import_mount && registered != 0) return 1;
+    return partial ? -1 : registered > 0;
 }
 
 #ifdef __PROSPERO__
 typedef int (*AppInstInitializeFn)(void);
-typedef int (*AppExistsFn)(const char *);
 typedef int (*GetAddcontStatusFn)(const char *, int *);
 
 static pthread_once_t appinst_once = PTHREAD_ONCE_INIT;
 static void *appinst_handle;
-static AppExistsFn appinst_app_exists;
 static GetAddcontStatusFn appinst_addcont_status;
 
 static void
@@ -278,29 +286,15 @@ load_appinst_util(void)
     }
     initialize = (AppInstInitializeFn)dlsym(appinst_handle,
                                             "sceAppInstUtilInitialize");
-    appinst_app_exists = (AppExistsFn)dlsym(appinst_handle,
-                                            "sceAppInstUtilAppExists");
     appinst_addcont_status = (GetAddcontStatusFn)dlsym(
         appinst_handle, "sceAppInstUtilGetAddcontInstalledStatus");
     if (initialize) {
         int rc = initialize();
         if (rc != 0) ng_log_info("AppInstUtil 初始化返回 0x%08x", (unsigned)rc);
     }
-    if (!appinst_app_exists || !appinst_addcont_status) {
-        ng_log_info("AppInstUtil 缺少安装状态查询接口，使用文件系统兜底");
+    if (!appinst_addcont_status) {
+        ng_log_info("AppInstUtil 缺少 DLC 安装状态查询接口，使用文件系统兜底");
     }
-}
-
-static int
-appinst_title_state(const char *title_id)
-{
-    int rc;
-
-    pthread_once(&appinst_once, load_appinst_util);
-    if (!appinst_app_exists) return -1;
-    rc = appinst_app_exists(title_id);
-    if (rc < 0) return -1;
-    return rc > 0;
 }
 
 static int
@@ -316,13 +310,6 @@ appinst_dlc_state(const char *content_id)
     return status == 1;
 }
 #else
-static int
-appinst_title_state(const char *title_id)
-{
-    (void)title_id;
-    return -1;
-}
-
 static int
 appinst_dlc_state(const char *content_id)
 {

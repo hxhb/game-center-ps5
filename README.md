@@ -19,8 +19,8 @@ Game Center 是一个 PS5 Homebrew payload。它在 PS5 上运行本地 Web 服�
 
 ## 安装与使用
 
-1. 在能运行 PS5 Homebrew payload 的主机上启动 [Payload Manager](https://github.com/itsPLK/ps5-payload-manager)。从 [Release 页面](https://github.com/hxhb/game-center-ps5/releases/latest) 下载 `nasgames.elf`。
-2. 在 Payload Manager 上传并运行 `nasgames.elf`。需要随 Payload Manager 启动时，将 `local/nasgames` 加入 Autoload。
+1. 在能运行 PS5 Homebrew payload 的主机上启动 [Payload Manager](https://github.com/itsPLK/ps5-payload-manager)。从 [Release 页面](https://github.com/hxhb/game-center-ps5/releases/latest) 下载 ELF。新版文件名为 `game-center.elf`，早期版本使用 `nasgames.elf`。
+2. 在 Payload Manager 上传并运行 ELF。需要随 Payload Manager 启动时，将对应槽位加入 Autoload，例如新上传的 `game-center.elf` 对应 `local/game-center`。
 3. 在 PS5「媒体」中打开「Game Center」，或在同一局域网的浏览器打开 `http://<PS5-IP>:8098/`。
 4. 打开「设置 → 连接」，添加来源并测试连接。选择扫描目录后保存，等待游戏出现在库中。
 
@@ -39,7 +39,7 @@ Game Center 是一个 PS5 Homebrew payload。它在 PS5 上运行本地 Web 服�
 
 Web 服务通过反向代理访问时支持 HTTPS 外部域名下的安装、设置和启动操作；代理需原样转发 `X-Game-Center-Request` 请求头。当前 API 本身没有登录认证，如需暴露到局域网外，必须在反向代理层启用 HTTPS 和访问认证。配置和封面缓存在主机的 `/data/nasgames`。
 
-为兼容已有 Autoload、安装槽位和配置，发行文件仍命名为 `nasgames.elf`，Payload Manager 槽位仍为 `local/nasgames`。
+已有 `local/nasgames` 槽位的用户可运行 `make pm-upload-nasgames` 更新原槽位并沿用现有 Autoload 设置。
 
 ## 从源码构建
 
@@ -50,4 +50,4 @@ make bootstrap
 make nasgames
 ```
 
-构建输出为 `apps/nasgames/nasgames.elf`。源码构建、主机调试、依赖和部署命令见[开发文档](docs/development.md)。
+构建输出为 `apps/nasgames/game-center.elf`。源码构建、主机调试、依赖和部署命令见[开发文档](docs/development.md)。

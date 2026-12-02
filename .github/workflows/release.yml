@@ -51,10 +51,10 @@ jobs:
           curl -fsSL --retry 3 -o "$sdk_source" https://codeload.github.com/ps5-payload-dev/sdk/tar.gz/refs/tags/v0.50
           printf '%s  %s\n' 5bd3b4512f3f0de0a1355970862bf828d26f69d7abe034b322378bbad4776cc2 "$sdk_source" | sha256sum -c
           cp "$sdk_source" "$source_dir/dependencies/"
-          install -m 0755 apps/nasgames/nasgames.elf "$release_dir/nasgames.elf"
+          install -m 0755 apps/nasgames/game-center.elf "$release_dir/game-center.elf"
           tar -C "$RUNNER_TEMP" -czf "$release_dir/nasgames-$version-source.tar.gz" "nasgames-$version"
           cd "$release_dir"
-          sha256sum nasgames.elf "nasgames-$version-source.tar.gz" > SHA256SUMS
+          sha256sum game-center.elf "nasgames-$version-source.tar.gz" > SHA256SUMS
           sha256sum -c SHA256SUMS
 
       - name: Publish GitHub Release
@@ -71,6 +71,6 @@ jobs:
               --title "Game Center $version" --notes-file docs/release-notes.md
           fi
           gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber \
-            "$release_dir/nasgames.elf" "$release_dir/SHA256SUMS" \
+            "$release_dir/game-center.elf" "$release_dir/SHA256SUMS" \
             "$release_dir/nasgames-$version-source.tar.gz"
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
